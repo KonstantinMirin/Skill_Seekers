@@ -26,5 +26,6 @@
     "customization": ["configuration", "theme", "plugins"]
   },
   "rate_limit": 0.5,
-  "max_pages": 100
+  "max_pages": 300,
+  "llm_categorization": true
 }

@@ -9,42 +9,84 @@ Usage:
     skill-seekers scrape --url https://react.dev/ --name react
 """
 
-import os
-import sys
-import json
-import time
-import re
 import argparse
-import hashlib
-import logging
 import asyncio
-import requests
-import httpx
+import hashlib
+import json
+import logging
+import os
+import re
+import sys
+import time
+from collections import defaultdict, deque
 from pathlib import Path
+from typing import Any, Deque, Dict, List, Optional, Set, Tuple
 from urllib.parse import urljoin, urlparse
+
+import httpx
+import requests
 from bs4 import BeautifulSoup
-from collections import deque, defaultdict
-from typing import Optional, Dict, List, Tuple, Set, Deque, Any
 
 # Add parent directory to path for imports when run as script
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from skill_seekers.cli.llms_txt_detector import LlmsTxtDetector
-from skill_seekers.cli.llms_txt_parser import LlmsTxtParser
-from skill_seekers.cli.llms_txt_downloader import LlmsTxtDownloader
-from skill_seekers.cli.language_detector import LanguageDetector
 from skill_seekers.cli.constants import (
-    DEFAULT_RATE_LIMIT,
-    DEFAULT_MAX_PAGES,
-    DEFAULT_CHECKPOINT_INTERVAL,
-    DEFAULT_ASYNC_MODE,
     CONTENT_PREVIEW_LENGTH,
+    DEFAULT_ASYNC_MODE,
+    DEFAULT_CHECKPOINT_INTERVAL,
+    DEFAULT_MAX_PAGES,
+    DEFAULT_RATE_LIMIT,
     MAX_PAGES_WARNING_THRESHOLD,
-    MIN_CATEGORIZATION_SCORE
+    MIN_CATEGORIZATION_SCORE,
 )
+from skill_seekers.cli.language_detector import LanguageDetector
+from skill_seekers.cli.llms_txt_detector import LlmsTxtDetector
+from skill_seekers.cli.llms_txt_downloader import LlmsTxtDownloader
+from skill_seekers.cli.llms_txt_parser import LlmsTxtParser
 
 # Configure logging
 logger = logging.getLogger(__name__)
+
+# DSPy setup and signatures for LLM categorization
+try:
+    import dspy
+
+    DSPY_AVAILABLE = True
+except ImportError:
+    DSPY_AVAILABLE = False
+
+# DSPy signature for single page categorization
+if DSPY_AVAILABLE:
+
+    class PageCategorizer(dspy.Signature):
+        """Categorize a documentation page into one semantic category."""
+
+        page_url: str = dspy.InputField(desc="URL of the documentation page")
+        page_title: str = dspy.InputField(desc="Title of the page")
+        page_headings: str = dspy.InputField(
+            desc="Comma-separated list of section headings"
+        )
+        page_content_preview: str = dspy.InputField(
+            desc="First 300 characters of content"
+        )
+        suggested_categories: str = dspy.InputField(
+            desc="Optional comma-separated list of suggested categories"
+        )
+
+        category: str = dspy.OutputField(
+            desc="Single category name (lowercase with underscores, e.g., 'getting_started', 'api_reference')"
+        )
+
+    class CategoryConsolidator(dspy.Signature):
+        """Consolidate similar category names into semantic groups."""
+
+        categories_with_counts: str = dspy.InputField(
+            desc="List of categories with page counts"
+        )
+
+        consolidation_map: str = dspy.OutputField(
+            desc="JSON mapping of old category names to new consolidated names"
+        )
 
 
 def setup_logging(verbose: bool = False, quiet: bool = False) -> None:
@@ -61,14 +103,12 @@ def setup_logging(verbose: bool = False, quiet: bool = False) -> None:
     else:
         level = logging.INFO
 
-    logging.basicConfig(
-        level=level,
-        format='%(message)s',
-        force=True
-    )
+    logging.basicConfig(level=level, format="%(message)s", force=True)
 
 
-def infer_description_from_docs(base_url: str, first_page_content: Optional[str] = None, name: str = '') -> str:
+def infer_description_from_docs(
+    base_url: str, first_page_content: Optional[str] = None, name: str = ""
+) -> str:
     """
     Infer skill description from documentation metadata or first page content.
 
@@ -88,58 +128,73 @@ def infer_description_from_docs(base_url: str, first_page_content: Optional[str]
     # If we have first page content, try to extract description
     if first_page_content:
         try:
-            soup = BeautifulSoup(first_page_content, 'html.parser')
+            soup = BeautifulSoup(first_page_content, "html.parser")
 
             # Strategy 1: Try meta description tag
-            meta_desc = soup.find('meta', {'name': 'description'})
-            if meta_desc and meta_desc.get('content'):
-                desc = meta_desc['content'].strip()
+            meta_desc = soup.find("meta", {"name": "description"})
+            if meta_desc and meta_desc.get("content"):
+                desc = meta_desc["content"].strip()
                 if len(desc) > 20:  # Meaningful length
                     # Clean and format
                     if len(desc) > 150:
-                        desc = desc[:147] + '...'
-                    return f'Use when {desc.lower()}'
+                        desc = desc[:147] + "..."
+                    return f"Use when {desc.lower()}"
 
             # Strategy 2: Try OpenGraph description
-            og_desc = soup.find('meta', {'property': 'og:description'})
-            if og_desc and og_desc.get('content'):
-                desc = og_desc['content'].strip()
+            og_desc = soup.find("meta", {"property": "og:description"})
+            if og_desc and og_desc.get("content"):
+                desc = og_desc["content"].strip()
                 if len(desc) > 20:
                     if len(desc) > 150:
-                        desc = desc[:147] + '...'
-                    return f'Use when {desc.lower()}'
+                        desc = desc[:147] + "..."
+                    return f"Use when {desc.lower()}"
 
             # Strategy 3: Extract first meaningful paragraph from main content
             # Look for common documentation main content areas
             main_content = None
-            for selector in ['article', 'main', 'div[role="main"]', 'div.content', 'div.doc-content']:
+            for selector in [
+                "article",
+                "main",
+                'div[role="main"]',
+                "div.content",
+                "div.doc-content",
+            ]:
                 main_content = soup.select_one(selector)
                 if main_content:
                     break
 
             if main_content:
                 # Find first paragraph
-                for p in main_content.find_all('p', limit=5):
+                for p in main_content.find_all("p", limit=5):
                     text = p.get_text().strip()
                     # Skip empty, very short, or navigation-like paragraphs
-                    if len(text) > 30 and not any(skip in text.lower() for skip in ['table of contents', 'on this page', 'navigation']):
+                    if len(text) > 30 and not any(
+                        skip in text.lower()
+                        for skip in ["table of contents", "on this page", "navigation"]
+                    ):
                         # Clean and format
                         if len(text) > 150:
-                            text = text[:147] + '...'
-                        return f'Use when working with {text.lower()}'
+                            text = text[:147] + "..."
+                        return f"Use when working with {text.lower()}"
 
         except Exception as e:
             logger.debug(f"Could not infer description from page content: {e}")
 
     # Improved fallback template
-    return f'Use when working with {name}' if name else f'Use when working with documentation at {urlparse(base_url).netloc}'
+    return (
+        f"Use when working with {name}"
+        if name
+        else f"Use when working with documentation at {urlparse(base_url).netloc}"
+    )
 
 
 class DocToSkillConverter:
-    def __init__(self, config: Dict[str, Any], dry_run: bool = False, resume: bool = False) -> None:
+    def __init__(
+        self, config: Dict[str, Any], dry_run: bool = False, resume: bool = False
+    ) -> None:
         self.config = config
-        self.name = config['name']
-        self.base_url = config['base_url']
+        self.name = config["name"]
+        self.base_url = config["base_url"]
         self.dry_run = dry_run
         self.resume = resume
 
@@ -149,16 +204,18 @@ class DocToSkillConverter:
         self.checkpoint_file = f"{self.data_dir}/checkpoint.json"
 
         # Checkpoint config
-        checkpoint_config = config.get('checkpoint', {})
-        self.checkpoint_enabled = checkpoint_config.get('enabled', False)
-        self.checkpoint_interval = checkpoint_config.get('interval', DEFAULT_CHECKPOINT_INTERVAL)
+        checkpoint_config = config.get("checkpoint", {})
+        self.checkpoint_enabled = checkpoint_config.get("enabled", False)
+        self.checkpoint_interval = checkpoint_config.get(
+            "interval", DEFAULT_CHECKPOINT_INTERVAL
+        )
 
         # llms.txt detection state
-        skip_llms_txt_value = config.get('skip_llms_txt', False)
+        skip_llms_txt_value = config.get("skip_llms_txt", False)
         if not isinstance(skip_llms_txt_value, bool):
             logger.warning(
                 "Invalid value for 'skip_llms_txt': %r (expected bool). Defaulting to False.",
-                skip_llms_txt_value
+                skip_llms_txt_value,
             )
             self.skip_llms_txt = False
         else:
@@ -167,14 +224,22 @@ class DocToSkillConverter:
         self.llms_txt_variant = None
         self.llms_txt_variants: List[str] = []  # Track all downloaded variants
 
+        # Reference unit pipeline configuration (default: disabled)
+        self.use_reference_units = config.get("use_reference_units", False)
+        self.no_generalization = config.get("no_generalization", False)
+        self.code_threshold = config.get("code_threshold", 1.0)
+        self.prose_threshold = config.get("prose_threshold", 0.95)
+        self.max_retries = config.get("max_retries", 3)
+        self.ru_workers = config.get("ru_workers", 10)
+
         # Parallel scraping config
-        self.workers = config.get('workers', 1)
-        self.async_mode = config.get('async_mode', DEFAULT_ASYNC_MODE)
+        self.workers = config.get("workers", 1)
+        self.async_mode = config.get("async_mode", DEFAULT_ASYNC_MODE)
 
         # State
         self.visited_urls: set[str] = set()
         # Support multiple starting URLs
-        start_urls = config.get('start_urls', [self.base_url])
+        start_urls = config.get("start_urls", [self.base_url])
         self.pending_urls = deque(start_urls)
         self.pages: List[Dict[str, Any]] = []
         self.pages_scraped = 0
@@ -185,11 +250,13 @@ class DocToSkillConverter:
         # Thread-safe lock for parallel scraping
         if self.workers > 1:
             import threading
+
             self.lock = threading.Lock()
 
         # Create directories (unless dry-run)
         if not dry_run:
             os.makedirs(f"{self.data_dir}/pages", exist_ok=True)
+            os.makedirs(f"{self.data_dir}/llms-source", exist_ok=True)
             os.makedirs(f"{self.skill_dir}/references", exist_ok=True)
             os.makedirs(f"{self.skill_dir}/scripts", exist_ok=True)
             os.makedirs(f"{self.skill_dir}/assets", exist_ok=True)
@@ -197,7 +264,7 @@ class DocToSkillConverter:
         # Load checkpoint if resuming
         if resume and not dry_run:
             self.load_checkpoint()
-    
+
     def is_valid_url(self, url: str) -> bool:
         """Check if URL should be scraped based on patterns.
 
@@ -211,12 +278,12 @@ class DocToSkillConverter:
             return False
 
         # Include patterns
-        includes = self.config.get('url_patterns', {}).get('include', [])
+        includes = self.config.get("url_patterns", {}).get("include", [])
         if includes and not any(pattern in url for pattern in includes):
             return False
 
         # Exclude patterns
-        excludes = self.config.get('url_patterns', {}).get('exclude', [])
+        excludes = self.config.get("url_patterns", {}).get("exclude", [])
         if any(pattern in url for pattern in excludes):
             return False
 
@@ -233,11 +300,11 @@ class DocToSkillConverter:
             "pending_urls": list(self.pending_urls),
             "pages_scraped": self.pages_scraped,
             "last_updated": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-            "checkpoint_interval": self.checkpoint_interval
+            "checkpoint_interval": self.checkpoint_interval,
         }
 
         try:
-            with open(self.checkpoint_file, 'w', encoding='utf-8') as f:
+            with open(self.checkpoint_file, "w", encoding="utf-8") as f:
                 json.dump(checkpoint_data, f, indent=2)
             logger.info("  💾 Checkpoint saved (%d pages)", self.pages_scraped)
         except Exception as e:
@@ -250,7 +317,7 @@ class DocToSkillConverter:
             return
 
         try:
-            with open(self.checkpoint_file, 'r', encoding='utf-8') as f:
+            with open(self.checkpoint_file, "r", encoding="utf-8") as f:
                 checkpoint_data = json.load(f)
 
             self.visited_urls = set(checkpoint_data["visited_urls"])
@@ -261,7 +328,7 @@ class DocToSkillConverter:
             logger.info("   Pages already scraped: %d", self.pages_scraped)
             logger.info("   URLs visited: %d", len(self.visited_urls))
             logger.info("   URLs pending: %d", len(self.pending_urls))
-            logger.info("   Last updated: %s", checkpoint_data['last_updated'])
+            logger.info("   Last updated: %s", checkpoint_data["last_updated"])
             logger.info("")
 
         except Exception as e:
@@ -280,72 +347,67 @@ class DocToSkillConverter:
     def extract_content(self, soup: Any, url: str) -> Dict[str, Any]:
         """Extract content with improved code and pattern detection"""
         page = {
-            'url': url,
-            'title': '',
-            'content': '',
-            'headings': [],
-            'code_samples': [],
-            'patterns': [],  # NEW: Extract common patterns
-            'links': []
+            "url": url,
+            "title": "",
+            "content": "",
+            "headings": [],
+            "code_samples": [],
+            "patterns": [],  # NEW: Extract common patterns
+            "links": [],
         }
-        
-        selectors = self.config.get('selectors', {})
-        
+
+        selectors = self.config.get("selectors", {})
+
         # Extract title
-        title_elem = soup.select_one(selectors.get('title', 'title'))
+        title_elem = soup.select_one(selectors.get("title", "title"))
         if title_elem:
-            page['title'] = self.clean_text(title_elem.get_text())
-        
+            page["title"] = self.clean_text(title_elem.get_text())
+
         # Find main content
-        main_selector = selectors.get('main_content', 'div[role="main"]')
+        main_selector = selectors.get("main_content", 'div[role="main"]')
         main = soup.select_one(main_selector)
-        
+
         if not main:
             logger.warning("⚠ No content: %s", url)
             return page
-        
+
         # Extract headings with better structure
-        for h in main.find_all(['h1', 'h2', 'h3', 'h4', 'h5', 'h6']):
+        for h in main.find_all(["h1", "h2", "h3", "h4", "h5", "h6"]):
             text = self.clean_text(h.get_text())
             if text:
-                page['headings'].append({
-                    'level': h.name,
-                    'text': text,
-                    'id': h.get('id', '')
-                })
-        
+                page["headings"].append(
+                    {"level": h.name, "text": text, "id": h.get("id", "")}
+                )
+
         # Extract code with language detection
-        code_selector = selectors.get('code_blocks', 'pre code')
+        code_selector = selectors.get("code_blocks", "pre code")
         for code_elem in main.select(code_selector):
             code = code_elem.get_text()
             if len(code.strip()) > 10:
                 # Try to detect language
                 lang = self.detect_language(code_elem, code)
-                page['code_samples'].append({
-                    'code': code.strip(),
-                    'language': lang
-                })
-        
+                page["code_samples"].append({"code": code.strip(), "language": lang})
+
         # Extract patterns (NEW: common code patterns)
-        page['patterns'] = self.extract_patterns(main, page['code_samples'])
-        
+        page["patterns"] = self.extract_patterns(main, page["code_samples"])
+
         # Extract paragraphs
         paragraphs = []
-        for p in main.find_all('p'):
+        for p in main.find_all("p"):
             text = self.clean_text(p.get_text())
             if text and len(text) > 20:  # Skip very short paragraphs
                 paragraphs.append(text)
-        
-        page['content'] = '\n\n'.join(paragraphs)
+
+        page["content"] = "\n\n".join(paragraphs)
 
         # Extract links from entire page (not just main content)
         # This allows discovery of navigation links outside the main content area
-        for link in soup.find_all('a', href=True):
-            href = urljoin(url, link['href'])
+        for link in soup.find_all("a", href=True):
+            href = urljoin(url, link["href"])
             # Strip anchor fragments to avoid treating #anchors as separate pages
-            href = href.split('#')[0]
-            if self.is_valid_url(href) and href not in page['links']:
-                page['links'].append(href)
+            href = href.split("#")[0]
+            if self.is_valid_url(href) and href not in page["links"]:
+                page["links"].append(href)
 
         return page
 
@@ -358,45 +420,54 @@ class DocToSkillConverter:
 
         # Log low-confidence detections for debugging
         if confidence < 0.5:
-            logger.debug(f"Low confidence language detection: {lang} ({confidence:.2f})")
+            logger.debug(
+                f"Low confidence language detection: {lang} ({confidence:.2f})"
+            )
 
         return lang  # Return string for backward compatibility
-    
-    def extract_patterns(self, main: Any, code_samples: List[Dict[str, Any]]) -> List[Dict[str, str]]:
+
+    def extract_patterns(
+        self, main: Any, code_samples: List[Dict[str, Any]]
+    ) -> List[Dict[str, str]]:
         """Extract common coding patterns (NEW FEATURE)"""
         patterns = []
-        
+
         # Look for "Example:" or "Pattern:" sections
-        for elem in main.find_all(['p', 'div']):
+        for elem in main.find_all(["p", "div"]):
             text = elem.get_text().lower()
-            if any(word in text for word in ['example:', 'pattern:', 'usage:', 'typical use']):
+            if any(
+                word in text
+                for word in ["example:", "pattern:", "usage:", "typical use"]
+            ):
                 # Get the code that follows
-                next_code = elem.find_next(['pre', 'code'])
+                next_code = elem.find_next(["pre", "code"])
                 if next_code:
-                    patterns.append({
-                        'description': self.clean_text(elem.get_text()),
-                        'code': next_code.get_text().strip()
-                    })
-        
+                    patterns.append(
+                        {
+                            "description": self.clean_text(elem.get_text()),
+                            "code": next_code.get_text().strip(),
+                        }
+                    )
+
         return patterns[:5]  # Limit to 5 most relevant patterns
-    
+
     def clean_text(self, text: str) -> str:
         """Clean text content"""
-        text = re.sub(r'\s+', ' ', text)
+        text = re.sub(r"\s+", " ", text)
         return text.strip()
-    
+
     def save_page(self, page: Dict[str, Any]) -> None:
         """Save page data"""
-        url_hash = hashlib.md5(page['url'].encode()).hexdigest()[:10]
-        safe_title = re.sub(r'[^\w\s-]', '', page['title'])[:50]
-        safe_title = re.sub(r'[-\s]+', '_', safe_title)
-        
+        url_hash = hashlib.md5(page["url"].encode()).hexdigest()[:10]
+        safe_title = re.sub(r"[^\w\s-]", "", page["title"])[:50]
+        safe_title = re.sub(r"[-\s]+", "_", safe_title)
+
         filename = f"{safe_title}_{url_hash}.json"
         filepath = os.path.join(self.data_dir, "pages", filename)
-        
-        with open(filepath, 'w', encoding='utf-8') as f:
+
+        with open(filepath, "w", encoding="utf-8") as f:
             json.dump(page, f, indent=2, ensure_ascii=False)
-    
+
     def scrape_page(self, url: str) -> None:
         """Scrape a single page with thread-safe operations.
 
@@ -411,11 +482,11 @@ class DocToSkillConverter:
         """
         try:
             # Scraping part (no lock needed - independent)
-            headers = {'User-Agent': 'Mozilla/5.0 (Documentation Scraper)'}
+            headers = {"User-Agent": "Mozilla/5.0 (Documentation Scraper)"}
             response = requests.get(url, headers=headers, timeout=30)
             response.raise_for_status()
 
-            soup = BeautifulSoup(response.content, 'html.parser')
+            soup = BeautifulSoup(response.content, "html.parser")
             page = self.extract_content(soup, url)
 
             # Thread-safe operations (lock required)
@@ -426,8 +497,11 @@ class DocToSkillConverter:
                     self.pages.append(page)
 
                     # Add new URLs
-                    for link in page['links']:
-                        if link not in self.visited_urls and link not in self.pending_urls:
+                    for link in page["links"]:
+                        if (
+                            link not in self.visited_urls
+                            and link not in self.pending_urls
+                        ):
                             self.pending_urls.append(link)
             else:
                 # Single-threaded mode (no lock needed)
@@ -436,24 +510,28 @@ class DocToSkillConverter:
                 self.pages.append(page)
 
                 # Add new URLs
-                for link in page['links']:
+                for link in page["links"]:
                     if link not in self.visited_urls and link not in self.pending_urls:
                         self.pending_urls.append(link)
 
             # Rate limiting
-            rate_limit = self.config.get('rate_limit', DEFAULT_RATE_LIMIT)
+            rate_limit = self.config.get("rate_limit", DEFAULT_RATE_LIMIT)
             if rate_limit > 0:
                 time.sleep(rate_limit)
 
         except Exception as e:
             if self.workers > 1:
                 with self.lock:
-                    logger.error("  ✗ Error scraping %s: %s: %s", url, type(e).__name__, e)
+                    logger.error(
+                        "  ✗ Error scraping %s: %s: %s", url, type(e).__name__, e
+                    )
             else:
                 logger.error("  ✗ Error scraping page: %s: %s", type(e).__name__, e)
                 logger.error("     URL: %s", url)
 
-    async def scrape_page_async(self, url: str, semaphore: asyncio.Semaphore, client: httpx.AsyncClient) -> None:
+    async def scrape_page_async(
+        self, url: str, semaphore: asyncio.Semaphore, client: httpx.AsyncClient
+    ) -> None:
         """Scrape a single page asynchronously.
 
         Args:
@@ -467,12 +545,12 @@ class DocToSkillConverter:
         async with semaphore:  # Limit concurrent requests
             try:
                 # Async HTTP request
-                headers = {'User-Agent': 'Mozilla/5.0 (Documentation Scraper)'}
+                headers = {"User-Agent": "Mozilla/5.0 (Documentation Scraper)"}
                 response = await client.get(url, headers=headers, timeout=30.0)
                 response.raise_for_status()
 
                 # BeautifulSoup parsing (still synchronous, but fast)
-                soup = BeautifulSoup(response.content, 'html.parser')
+                soup = BeautifulSoup(response.content, "html.parser")
                 page = self.extract_content(soup, url)
 
                 # Async-safe operations (no lock needed - single event loop)
@@ -481,12 +559,12 @@ class DocToSkillConverter:
                 self.pages.append(page)
 
                 # Add new URLs
-                for link in page['links']:
+                for link in page["links"]:
                     if link not in self.visited_urls and link not in self.pending_urls:
                         self.pending_urls.append(link)
 
                 # Rate limiting
-                rate_limit = self.config.get('rate_limit', DEFAULT_RATE_LIMIT)
+                rate_limit = self.config.get("rate_limit", DEFAULT_RATE_LIMIT)
                 if rate_limit > 0:
                     await asyncio.sleep(rate_limit)
 
@@ -504,9 +582,11 @@ class DocToSkillConverter:
         logger.info("\n🔍 Checking for llms.txt at %s...", self.base_url)
 
         # Check for explicit config URL first
-        explicit_url = self.config.get('llms_txt_url')
+        explicit_url = self.config.get("llms_txt_url")
         if explicit_url:
-            logger.info("\n📌 Using explicit llms_txt_url from config: %s", explicit_url)
+            logger.info(
+                "\n📌 Using explicit llms_txt_url from config: %s", explicit_url
+            )
 
             # Download explicit file first
             downloader = LlmsTxtDownloader(explicit_url)
@@ -515,10 +595,10 @@ class DocToSkillConverter:
             if content:
                 # Save explicit file with proper .md extension
                 filename = downloader.get_proper_filename()
-                filepath = os.path.join(self.skill_dir, "references", filename)
+                filepath = os.path.join(self.data_dir, "llms-source", filename)
                 os.makedirs(os.path.dirname(filepath), exist_ok=True)
 
-                with open(filepath, 'w', encoding='utf-8') as f:
+                with open(filepath, "w", encoding="utf-8") as f:
                     f.write(content)
                 logger.info("  💾 Saved %s (%d chars)", filename, len(content))
 
@@ -527,10 +607,13 @@ class DocToSkillConverter:
                 variants = detector.detect_all()
 
                 if variants:
-                    logger.info("\n🔍 Found %d total variant(s), downloading remaining...", len(variants))
+                    logger.info(
+                        "\n🔍 Found %d total variant(s), downloading remaining...",
+                        len(variants),
+                    )
                     for variant_info in variants:
-                        url = variant_info['url']
-                        variant = variant_info['variant']
+                        url = variant_info["url"]
+                        variant = variant_info["variant"]
 
                         # Skip the explicit one we already downloaded
                         if url == explicit_url:
@@ -542,10 +625,16 @@ class DocToSkillConverter:
 
                         if extra_content:
                             extra_filename = extra_downloader.get_proper_filename()
-                            extra_filepath = os.path.join(self.skill_dir, "references", extra_filename)
-                            with open(extra_filepath, 'w', encoding='utf-8') as f:
+                            extra_filepath = os.path.join(
+                                self.data_dir, "llms-source", extra_filename
+                            )
+                            with open(extra_filepath, "w", encoding="utf-8") as f:
                                 f.write(extra_content)
-                            logger.info("     ✓ %s (%d chars)", extra_filename, len(extra_content))
+                            logger.info(
+                                "     ✓ %s (%d chars)",
+                                extra_filename,
+                                len(extra_content),
+                            )
 
                 # Parse explicit file for skill building
                 parser = LlmsTxtParser(content)
@@ -557,7 +646,7 @@ class DocToSkillConverter:
                         self.pages.append(page)
 
                     self.llms_txt_detected = True
-                    self.llms_txt_variant = 'explicit'
+                    self.llms_txt_variant = "explicit"
                     return True
 
         # Auto-detection: Find ALL variants
@@ -573,8 +662,8 @@ class DocToSkillConverter:
         # Download ALL variants
         downloaded = {}
         for variant_info in variants:
-            url = variant_info['url']
-            variant = variant_info['variant']
+            url = variant_info["url"]
+            variant = variant_info["variant"]
 
             logger.info("  📥 Downloading %s...", variant)
             downloader = LlmsTxtDownloader(url)
@@ -583,30 +672,33 @@ class DocToSkillConverter:
             if content:
                 filename = downloader.get_proper_filename()
                 downloaded[variant] = {
-                    'content': content,
-                    'filename': filename,
-                    'size': len(content)
+                    "content": content,
+                    "filename": filename,
+                    "size": len(content),
                 }
                 logger.info("     ✓ %s (%d chars)", filename, len(content))
 
         if not downloaded:
-            logger.warning("⚠️  Failed to download any variants, falling back to HTML scraping")
+            logger.warning(
+                "⚠️  Failed to download any variants, falling back to HTML scraping"
+            )
             return False
 
-        # Save ALL variants to references/
-        os.makedirs(os.path.join(self.skill_dir, "references"), exist_ok=True)
+        # Save ALL variants to llms-source/
+        llms_source_dir = os.path.join(self.data_dir, "llms-source")
+        os.makedirs(llms_source_dir, exist_ok=True)
 
         for variant, data in downloaded.items():
-            filepath = os.path.join(self.skill_dir, "references", data['filename'])
-            with open(filepath, 'w', encoding='utf-8') as f:
-                f.write(data['content'])
-            logger.info("  💾 Saved %s", data['filename'])
+            filepath = os.path.join(llms_source_dir, data["filename"])
+            with open(filepath, "w", encoding="utf-8") as f:
+                f.write(data["content"])
+            logger.info("  💾 Saved %s", data["filename"])
 
         # Parse LARGEST variant for skill building
-        largest = max(downloaded.items(), key=lambda x: x[1]['size'])
-        logger.info("\n📄 Parsing %s for skill building...", largest[1]['filename'])
+        largest = max(downloaded.items(), key=lambda x: x[1]["size"])
+        logger.info("\n📄 Parsing %s for skill building...", largest[1]["filename"])
 
-        parser = LlmsTxtParser(largest[1]['content'])
+        parser = LlmsTxtParser(largest[1]["content"])
         pages = parser.parse()
 
         if not pages:
@@ -639,7 +731,10 @@ class DocToSkillConverter:
         if not self.dry_run and not self.skip_llms_txt:
             llms_result = self._try_llms_txt()
             if llms_result:
-                logger.info("\n✅ Used llms.txt (%s) - skipping HTML scraping", self.llms_txt_variant)
+                logger.info(
+                    "\n✅ Used llms.txt (%s) - skipping HTML scraping",
+                    self.llms_txt_variant,
+                )
                 self.save_summary()
                 return
 
@@ -660,7 +755,7 @@ class DocToSkillConverter:
                 logger.info("Workers: %d parallel threads", self.workers)
             logger.info("")
 
-        max_pages = self.config.get('max_pages', DEFAULT_MAX_PAGES)
+        max_pages = self.config.get("max_pages", DEFAULT_MAX_PAGES)
 
         # Handle unlimited mode
         if max_pages is None or max_pages == -1:
@@ -674,7 +769,9 @@ class DocToSkillConverter:
 
         # Single-threaded mode (original sequential logic)
         if self.workers <= 1:
-            while self.pending_urls and (unlimited or len(self.visited_urls) < preview_limit):
+            while self.pending_urls and (
+                unlimited or len(self.visited_urls) < preview_limit
+            ):
                 url = self.pending_urls.popleft()
 
                 if url in self.visited_urls:
@@ -686,26 +783,38 @@ class DocToSkillConverter:
                     # Just show what would be scraped
                     logger.info("  [Preview] %s", url)
                     try:
-                        headers = {'User-Agent': 'Mozilla/5.0 (Documentation Scraper - Dry Run)'}
+                        headers = {
+                            "User-Agent": "Mozilla/5.0 (Documentation Scraper - Dry Run)"
+                        }
                         response = requests.get(url, headers=headers, timeout=10)
-                        soup = BeautifulSoup(response.content, 'html.parser')
+                        soup = BeautifulSoup(response.content, "html.parser")
 
-                        main_selector = self.config.get('selectors', {}).get('main_content', 'div[role="main"]')
+                        main_selector = self.config.get("selectors", {}).get(
+                            "main_content", 'div[role="main"]'
+                        )
                         main = soup.select_one(main_selector)
 
                         if main:
-                            for link in main.find_all('a', href=True):
-                                href = urljoin(url, link['href'])
-                                if self.is_valid_url(href) and href not in self.visited_urls:
+                            for link in main.find_all("a", href=True):
+                                href = urljoin(url, link["href"])
+                                if (
+                                    self.is_valid_url(href)
+                                    and href not in self.visited_urls
+                                ):
                                     self.pending_urls.append(href)
                     except Exception as e:
                         # Failed to extract links in fast mode, continue anyway
-                        logger.warning("⚠️  Warning: Could not extract links from %s: %s", url, e)
+                        logger.warning(
+                            "⚠️  Warning: Could not extract links from %s: %s", url, e
+                        )
                 else:
                     self.scrape_page(url)
                     self.pages_scraped += 1
 
-                    if self.checkpoint_enabled and self.pages_scraped % self.checkpoint_interval == 0:
+                    if (
+                        self.checkpoint_enabled
+                        and self.pages_scraped % self.checkpoint_interval == 0
+                    ):
                         self.save_checkpoint()
 
                 if len(self.visited_urls) % 10 == 0:
@@ -720,7 +829,9 @@ class DocToSkillConverter:
             with ThreadPoolExecutor(max_workers=self.workers) as executor:
                 futures = []
 
-                while self.pending_urls and (unlimited or len(self.visited_urls) < preview_limit):
+                while self.pending_urls and (
+                    unlimited or len(self.visited_urls) < preview_limit
+                ):
                     # Get next batch of URLs (thread-safe)
                     batch = []
                     batch_size = min(self.workers * 2, len(self.pending_urls))
@@ -756,7 +867,10 @@ class DocToSkillConverter:
                         with self.lock:
                             self.pages_scraped += 1
 
-                            if self.checkpoint_enabled and self.pages_scraped % self.checkpoint_interval == 0:
+                            if (
+                                self.checkpoint_enabled
+                                and self.pages_scraped % self.checkpoint_interval == 0
+                            ):
                                 self.save_checkpoint()
 
                             if self.pages_scraped % 10 == 0:
@@ -778,9 +892,14 @@ class DocToSkillConverter:
                         self.pages_scraped += 1
 
         if self.dry_run:
-            logger.info("\n✅ Dry run complete: would scrape ~%d pages", len(self.visited_urls))
+            logger.info(
+                "\n✅ Dry run complete: would scrape ~%d pages", len(self.visited_urls)
+            )
             if len(self.visited_urls) >= preview_limit:
-                logger.info("   (showing first %d, actual scraping may find more)", preview_limit)
+                logger.info(
+                    "   (showing first %d, actual scraping may find more)",
+                    preview_limit,
+                )
             logger.info("\n💡 To actually scrape, run without --dry-run")
         else:
             logger.info("\n✅ Scraped %d pages", len(self.visited_urls))
@@ -799,7 +918,10 @@ class DocToSkillConverter:
         if not self.dry_run and not self.skip_llms_txt:
             llms_result = self._try_llms_txt()
             if llms_result:
-                logger.info("\n✅ Used llms.txt (%s) - skipping HTML scraping", self.llms_txt_variant)
+                logger.info(
+                    "\n✅ Used llms.txt (%s) - skipping HTML scraping",
+                    self.llms_txt_variant,
+                )
                 self.save_summary()
                 return
 
@@ -819,13 +941,13 @@ class DocToSkillConverter:
             logger.info("Workers: %d concurrent tasks (async)", self.workers)
             logger.info("")
 
-        max_pages = self.config.get('max_pages', DEFAULT_MAX_PAGES)
+        max_pages = self.config.get("max_pages", DEFAULT_MAX_PAGES)
 
         # Handle unlimited mode
         if max_pages is None or max_pages == -1:
             logger.warning("⚠️  UNLIMITED MODE: No page limit (will scrape all pages)\n")
             unlimited = True
-            preview_limit = float('inf')
+            preview_limit = float("inf")
         else:
             unlimited = False
             preview_limit = 20 if self.dry_run else max_pages
@@ -835,12 +957,13 @@ class DocToSkillConverter:
 
         # Create shared HTTP client with connection pooling
         async with httpx.AsyncClient(
-            timeout=30.0,
-            limits=httpx.Limits(max_connections=self.workers * 2)
+            timeout=30.0, limits=httpx.Limits(max_connections=self.workers * 2)
         ) as client:
             tasks = []
 
-            while self.pending_urls and (unlimited or len(self.visited_urls) < preview_limit):
+            while self.pending_urls and (
+                unlimited or len(self.visited_urls) < preview_limit
+            ):
                 # Get next batch of URLs
                 batch = []
                 batch_size = min(self.workers * 2, len(self.pending_urls))
@@ -885,9 +1008,14 @@ class DocToSkillConverter:
                 await asyncio.gather(*tasks, return_exceptions=True)
 
         if self.dry_run:
-            logger.info("\n✅ Dry run complete: would scrape ~%d pages", len(self.visited_urls))
+            logger.info(
+                "\n✅ Dry run complete: would scrape ~%d pages", len(self.visited_urls)
+            )
             if len(self.visited_urls) >= preview_limit:
-                logger.info("   (showing first %d, actual scraping may find more)", int(preview_limit))
+                logger.info(
+                    "   (showing first %d, actual scraping may find more)",
+                    int(preview_limit),
+                )
             logger.info("\n💡 To actually scrape, run without --dry-run")
         else:
             logger.info("\n✅ Scraped %d pages (async mode)", len(self.visited_urls))
@@ -896,53 +1024,66 @@ class DocToSkillConverter:
     def save_summary(self) -> None:
         """Save scraping summary"""
         summary = {
-            'name': self.name,
-            'total_pages': len(self.pages),
-            'base_url': self.base_url,
-            'llms_txt_detected': self.llms_txt_detected,
-            'llms_txt_variant': self.llms_txt_variant,
-            'pages': [{'title': p['title'], 'url': p['url']} for p in self.pages]
+            "name": self.name,
+            "total_pages": len(self.pages),
+            "base_url": self.base_url,
+            "llms_txt_detected": self.llms_txt_detected,
+            "llms_txt_variant": self.llms_txt_variant,
+            "pages": [{"title": p["title"], "url": p["url"]} for p in self.pages],
         }
 
-        with open(f"{self.data_dir}/summary.json", 'w', encoding='utf-8') as f:
+        with open(f"{self.data_dir}/summary.json", "w", encoding="utf-8") as f:
             json.dump(summary, f, indent=2, ensure_ascii=False)
-    
+
     def load_scraped_data(self) -> List[Dict[str, Any]]:
         """Load previously scraped data"""
         pages = []
         pages_dir = Path(self.data_dir) / "pages"
-        
+
         if not pages_dir.exists():
             return []
-        
+
         for json_file in pages_dir.glob("*.json"):
             try:
-                with open(json_file, 'r', encoding='utf-8') as f:
+                with open(json_file, "r", encoding="utf-8") as f:
                     pages.append(json.load(f))
             except Exception as e:
-                logger.error("⚠️  Error loading scraped data file %s: %s: %s", json_file, type(e).__name__, e)
-                logger.error("   Suggestion: File may be corrupted, consider re-scraping with --fresh")
-        
+                logger.error(
+                    "⚠️  Error loading scraped data file %s: %s: %s",
+                    json_file,
+                    type(e).__name__,
+                    e,
+                )
+                logger.error(
+                    "   Suggestion: File may be corrupted, consider re-scraping with --fresh"
+                )
+
         return pages
-    
-    def smart_categorize(self, pages: List[Dict[str, Any]]) -> Dict[str, List[Dict[str, Any]]]:
+
+    def smart_categorize(
+        self, pages: List[Dict[str, Any]]
+    ) -> Dict[str, List[Dict[str, Any]]]:
         """Improved categorization with better pattern matching"""
-        category_defs = self.config.get('categories', {})
-        
+        category_defs = self.config.get("categories", {})
+
         # Default smart categories if none provided
         if not category_defs:
             category_defs = self.infer_categories(pages)
 
-        categories: Dict[str, List[Dict[str, Any]]] = {cat: [] for cat in category_defs.keys()}
-        categories['other'] = []
-        
+        categories: Dict[str, List[Dict[str, Any]]] = {
+            cat: [] for cat in category_defs.keys()
+        }
+        categories["other"] = []
+
         for page in pages:
-            url = page['url'].lower()
-            title = page['title'].lower()
-            content = page.get('content', '').lower()[:CONTENT_PREVIEW_LENGTH]  # Check first N chars for categorization
-            
+            url = page["url"].lower()
+            title = page["title"].lower()
+            content = page.get("content", "").lower()[
+                :CONTENT_PREVIEW_LENGTH
+            ]  # Check first N chars for categorization
+
             categorized = False
-            
+
             # Match against keywords
             for cat, keywords in category_defs.items():
                 score = 0
@@ -954,138 +1095,392 @@ class DocToSkillConverter:
                         score += 2
                     if keyword in content:
                         score += 1
-                
+
                 if score >= MIN_CATEGORIZATION_SCORE:  # Threshold for categorization
                     categories[cat].append(page)
                     categorized = True
                     break
-            
+
             if not categorized:
-                categories['other'].append(page)
-        
+                categories["other"].append(page)
+
         # Remove empty categories
         categories = {k: v for k, v in categories.items() if v}
-        
+
         return categories
-    
+
+    def llm_categorize(
+        self, pages: List[Dict[str, Any]]
+    ) -> Dict[str, List[Dict[str, Any]]]:
+        """DSPy-powered categorization with parallel processing and consolidation.
+
+        Process:
+        1. Setup DSPy with Anthropic backend
+        2. Categorize pages in parallel (concurrency 10+)
+        3. Consolidate similar categories
+        4. Return final categorized structure
+
+        Returns:
+            Dict mapping category names to lists of pages
+
+        Fallback:
+            Falls back to smart_categorize() if DSPy unavailable or fails
+        """
+        # Check DSPy availability
+        if not DSPY_AVAILABLE:
+            logger.warning("⚠️  DSPy not installed. Run: pip install dspy-ai")
+            logger.info("   Falling back to keyword-based categorization")
+            return self.smart_categorize(pages)
+
+        # Check API key
+        if not self._check_llm_api_key():
+            logger.warning("⚠️  ANTHROPIC_API_KEY not set")
+            logger.info("   Falling back to keyword-based categorization")
+            return self.smart_categorize(pages)
+
+        # Setup DSPy
+        try:
+            self._setup_dspy()
+        except Exception as e:
+            logger.error("❌ DSPy setup failed: %s", str(e))
+            logger.info("   Falling back to keyword-based categorization")
+            return self.smart_categorize(pages)
+
+        # Step 1: Parallel categorization
+        logger.info(
+            "  📖 Categorizing %d pages with DSPy (parallel, concurrency=10)...",
+            len(pages),
+        )
+        initial_categories = self._llm_categorize_parallel(pages)
+
+        if not initial_categories:
+            logger.warning("⚠️  LLM categorization failed, using keyword-based fallback")
+            return self.smart_categorize(pages)
+
+        # Step 2: Consolidation
+        logger.info("  📖 Consolidating categories...")
+        final_categories = self._llm_consolidate_categories(initial_categories)
+
+        # Remove empty categories
+        final_categories = {k: v for k, v in final_categories.items() if v}
+
+        return final_categories
+
+    def _check_llm_api_key(self) -> bool:
+        """Check if Anthropic API key is available."""
+        api_key = os.environ.get("ANTHROPIC_API_KEY", "").strip()
+        return len(api_key) > 0
+
+    def _setup_dspy(self) -> None:
+        """Configure DSPy to use Anthropic Claude."""
+        import dspy
+
+        api_key = os.environ.get("ANTHROPIC_API_KEY")
+        base_url = os.environ.get("ANTHROPIC_BASE_URL")
+
+        # Configure DSPy with Claude backend (DSPy 3.x API)
+        lm_kwargs = {
+            "model": "anthropic/claude-sonnet-4-20250514",  # Fast, cost-effective
+            "max_tokens": 500,  # Increased for consolidation JSON output
+            "temperature": 0.0,  # Deterministic
+            "cache": True,  # Enable caching
+        }
+
+        # Note: API key is automatically picked up from ANTHROPIC_API_KEY env var
+        if base_url:
+            lm_kwargs["api_base"] = base_url
+
+        lm = dspy.LM(**lm_kwargs)
+        dspy.settings.configure(lm=lm)
+
+    def _llm_categorize_parallel(
+        self, pages: List[Dict[str, Any]]
+    ) -> Dict[str, List[Dict[str, Any]]]:
+        """Categorize pages in parallel using DSPy + asyncio.
+
+        Leverages existing async pattern from scrape_page_async().
+        Uses semaphore to control concurrency (10 concurrent requests).
+        DSPy handles caching automatically.
+        """
+        import dspy
+
+        # Create DSPy predictor (with automatic caching)
+        categorizer = dspy.Predict(PageCategorizer)
+
+        # Get seed categories from config
+        seed_categories = list(self.config.get("categories", {}).keys())
+        suggested = ", ".join(seed_categories) if seed_categories else "none"
+
+        # Track results
+        page_categories: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
+        failed_count = 0
+
+        async def categorize_page_async(
+            page: Dict[str, Any], semaphore: asyncio.Semaphore
+        ) -> tuple:
+            """Categorize single page with concurrency control."""
+            async with semaphore:
+                try:
+                    # Prepare inputs
+                    headings = ", ".join(
+                        [h["text"] for h in page.get("headings", [])[:5]]
+                    )
+                    content_preview = page.get("content", "")[:300]
+
+                    # Call DSPy (runs in thread pool to avoid blocking)
+                    prediction = await asyncio.to_thread(
+                        categorizer,
+                        page_url=page["url"],
+                        page_title=page["title"],
+                        page_headings=headings,
+                        page_content_preview=content_preview,
+                        suggested_categories=suggested,
+                    )
+
+                    # Extract and clean category
+                    category = (
+                        prediction.category.strip()
+                        .lower()
+                        .replace(" ", "_")
+                        .replace("-", "_")
+                    )
+                    category = category.split("\n")[0].split()[0]  # First word only
+
+                    return (page, category, None)
+
+                except Exception as e:
+                    return (page, None, str(e))
+
+        async def process_all():
+            """Process all pages with concurrency limit."""
+            semaphore = asyncio.Semaphore(10)  # 10 concurrent requests
+            tasks = [categorize_page_async(page, semaphore) for page in pages]
+
+            # Progress reporting
+            total = len(tasks)
+            completed = 0
+
+            for coro in asyncio.as_completed(tasks):
+                page, category, error = await coro
+                completed += 1
+
+                if completed % 10 == 0:
+                    logger.info("    [%d/%d pages categorized]", completed, total)
+
+                if category:
+                    page_categories[category].append(page)
+                else:
+                    page_categories["other"].append(page)
+                    nonlocal failed_count
+                    failed_count += 1
+                    logger.debug(
+                        "  ⚠️  Categorization failed for %s: %s", page["url"], error
+                    )
+
+        # Run async processing
+        asyncio.run(process_all())
+
+        if failed_count > 0:
+            logger.warning(
+                "  ⚠️  %d pages failed categorization (moved to 'other')", failed_count
+            )
+
+        return dict(page_categories)
+
+    def _llm_consolidate_categories(
+        self, categories: Dict[str, List[Dict[str, Any]]]
+    ) -> Dict[str, List[Dict[str, Any]]]:
+        """Consolidate similar categories using DSPy.
+
+        DSPy's caching ensures we don't re-consolidate the same category set.
+        """
+        import dspy
+
+        # Skip if too few categories
+        if len(categories) <= 3:
+            return categories
+
+        try:
+            # Create DSPy predictor for consolidation
+            consolidator = dspy.ChainOfThought(CategoryConsolidator)
+
+            # Build category list with counts
+            category_list = "\n".join(
+                [f"- {cat} ({len(pages)} pages)" for cat, pages in categories.items()]
+            )
+
+            # Call DSPy (cached automatically)
+            prediction = consolidator(categories_with_counts=category_list)
+
+            # Parse JSON mapping
+            response_text = prediction.consolidation_map.strip()
+
+            # Handle markdown code blocks
+            if "```json" in response_text:
+                response_text = (
+                    response_text.split("```json")[1].split("```")[0].strip()
+                )
+            elif "```" in response_text:
+                response_text = response_text.split("```")[1].split("```")[0].strip()
+
+            mapping = json.loads(response_text)
+
+            # Apply mapping
+            consolidated: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
+            for old_cat, pages in categories.items():
+                new_cat = mapping.get(old_cat, old_cat)
+                consolidated[new_cat].extend(pages)
+
+            logger.info(
+                "  ✓ Consolidated %d categories into %d",
+                len(categories),
+                len(consolidated),
+            )
+            return dict(consolidated)
+
+        except Exception as e:
+            logger.warning("  ⚠️  Consolidation failed: %s", str(e))
+            logger.info("     Using unconsolidated categories")
+            return categories
+
     def infer_categories(self, pages: List[Dict[str, Any]]) -> Dict[str, List[str]]:
         """Infer categories from URL patterns (IMPROVED)"""
         url_segments: defaultdict[str, int] = defaultdict(int)
-        
+
         for page in pages:
-            path = urlparse(page['url']).path
-            segments = [s for s in path.split('/') if s and s not in ['en', 'stable', 'latest', 'docs']]
-            
+            path = urlparse(page["url"]).path
+            segments = [
+                s
+                for s in path.split("/")
+                if s and s not in ["en", "stable", "latest", "docs"]
+            ]
+
             for seg in segments:
                 url_segments[seg] += 1
-        
+
         # Top segments become categories
-        top_segments = sorted(url_segments.items(), key=lambda x: x[1], reverse=True)[:8]
-        
+        top_segments = sorted(url_segments.items(), key=lambda x: x[1], reverse=True)[
+            :8
+        ]
+
         categories = {}
         for seg, count in top_segments:
             if count >= 3:  # At least 3 pages
                 categories[seg] = [seg]
-        
+
         # Add common defaults
-        if 'tutorial' not in categories and any('tutorial' in url for url in [p['url'] for p in pages]):
-            categories['tutorials'] = ['tutorial', 'guide', 'getting-started']
-        
-        if 'api' not in categories and any('api' in url or 'reference' in url for url in [p['url'] for p in pages]):
-            categories['api'] = ['api', 'reference', 'class']
-        
+        if "tutorial" not in categories and any(
+            "tutorial" in url for url in [p["url"] for p in pages]
+        ):
+            categories["tutorials"] = ["tutorial", "guide", "getting-started"]
+
+        if "api" not in categories and any(
+            "api" in url or "reference" in url for url in [p["url"] for p in pages]
+        ):
+            categories["api"] = ["api", "reference", "class"]
+
         return categories
-    
-    def generate_quick_reference(self, pages: List[Dict[str, Any]]) -> List[Dict[str, str]]:
+
+    def generate_quick_reference(
+        self, pages: List[Dict[str, Any]]
+    ) -> List[Dict[str, str]]:
         """Generate quick reference from common patterns (NEW FEATURE)"""
         quick_ref = []
-        
+
         # Collect all patterns
         all_patterns = []
         for page in pages:
-            all_patterns.extend(page.get('patterns', []))
-        
+            all_patterns.extend(page.get("patterns", []))
+
         # Get most common code patterns
         seen_codes = set()
         for pattern in all_patterns:
-            code = pattern['code']
+            code = pattern["code"]
             if code not in seen_codes and len(code) < 300:
                 quick_ref.append(pattern)
                 seen_codes.add(code)
                 if len(quick_ref) >= 15:
                     break
-        
+
         return quick_ref
-    
+
     def create_reference_file(self, category: str, pages: List[Dict[str, Any]]) -> None:
         """Create enhanced reference file"""
         if not pages:
             return
-        
+
         lines = []
         lines.append(f"# {self.name.title()} - {category.replace('_', ' ').title()}\n")
         lines.append(f"**Pages:** {len(pages)}\n")
         lines.append("---\n")
-        
+
         for page in pages:
             lines.append(f"## {page['title']}\n")
             lines.append(f"**URL:** {page['url']}\n")
-            
+
             # Table of contents from headings
-            if page.get('headings'):
+            if page.get("headings"):
                 lines.append("**Contents:**")
-                for h in page['headings'][:10]:
-                    level = int(h['level'][1]) if len(h['level']) > 1 else 1
+                for h in page["headings"][:10]:
+                    level = int(h["level"][1]) if len(h["level"]) > 1 else 1
                     indent = "  " * max(0, level - 2)
                     lines.append(f"{indent}- {h['text']}")
                 lines.append("")
-            
+
             # Content (NO TRUNCATION)
-            if page.get('content'):
-                lines.append(page['content'])
+            if page.get("content"):
+                lines.append(page["content"])
                 lines.append("")
 
             # Code examples with language (NO TRUNCATION)
-            if page.get('code_samples'):
+            if page.get("code_samples"):
                 lines.append("**Examples:**\n")
-                for i, sample in enumerate(page['code_samples'][:4], 1):
-                    lang = sample.get('language', 'unknown')
-                    code = sample.get('code', sample if isinstance(sample, str) else '')
+                for i, sample in enumerate(page["code_samples"][:4], 1):
+                    lang = sample.get("language", "unknown")
+                    code = sample.get("code", sample if isinstance(sample, str) else "")
                     lines.append(f"Example {i} ({lang}):")
                     lines.append(f"```{lang}")
                     lines.append(code)  # Full code, no truncation
                     lines.append("```\n")
-            
+
             lines.append("---\n")
-        
+
         filepath = os.path.join(self.skill_dir, "references", f"{category}.md")
-        with open(filepath, 'w', encoding='utf-8') as f:
-            f.write('\n'.join(lines))
+        with open(filepath, "w", encoding="utf-8") as f:
+            f.write("\n".join(lines))
 
         logger.info("  ✓ %s.md (%d pages)", category, len(pages))
-    
-    def create_enhanced_skill_md(self, categories: Dict[str, List[Dict[str, Any]]], quick_ref: List[Dict[str, str]]) -> None:
+
+    def create_enhanced_skill_md(
+        self,
+        categories: Dict[str, List[Dict[str, Any]]],
+        quick_ref: List[Dict[str, str]],
+    ) -> None:
         """Create SKILL.md with actual examples (IMPROVED)"""
         # Try to infer description if not in config
-        if 'description' not in self.config:
+        if "description" not in self.config:
             # Get first page HTML content to infer description
             first_page_html = None
             for pages in categories.values():
                 if pages:
-                    first_page_html = pages[0].get('raw_html', '')
+                    first_page_html = pages[0].get("raw_html", "")
                     break
-            description = infer_description_from_docs(self.base_url, first_page_html, self.name)
+            description = infer_description_from_docs(
+                self.base_url, first_page_html, self.name
+            )
         else:
-            description = self.config['description']
-        
+            description = self.config["description"]
+
         # Extract actual code examples from docs
         example_codes = []
         for pages in categories.values():
             for page in pages[:3]:  # First 3 pages per category
-                for sample in page.get('code_samples', [])[:2]:  # First 2 samples per page
-                    code = sample.get('code', sample if isinstance(sample, str) else '')
-                    lang = sample.get('language', 'unknown')
-                    if len(code) < 200 and lang != 'unknown':
+                for sample in page.get("code_samples", [])[
+                    :2
+                ]:  # First 2 samples per page
+                    code = sample.get("code", sample if isinstance(sample, str) else "")
+                    lang = sample.get("language", "unknown")
+                    if len(code) < 200 and lang != "unknown":
                         example_codes.append((lang, code))
                     if len(example_codes) >= 10:
                         break
@@ -1093,7 +1488,7 @@ class DocToSkillConverter:
                     break
             if len(example_codes) >= 10:
                 break
-        
+
         content = f"""---
 name: {self.name}
 description: {description}
@@ -1117,32 +1512,36 @@ This skill should be triggered when:
 ### Common Patterns
 
 """
-        
+
         # Add actual quick reference patterns
         if quick_ref:
             for i, pattern in enumerate(quick_ref[:8], 1):
                 content += f"**Pattern {i}:** {pattern.get('description', 'Example pattern')}\n\n"
                 content += "```\n"
-                content += pattern.get('code', '')[:300]
+                content += pattern.get("code", "")[:300]
                 content += "\n```\n\n"
         else:
-            content += "*Quick reference patterns will be added as you use the skill.*\n\n"
-        
+            content += (
+                "*Quick reference patterns will be added as you use the skill.*\n\n"
+            )
+
         # Add example codes from docs
         if example_codes:
             content += "### Example Code Patterns\n\n"
             for i, (lang, code) in enumerate(example_codes[:5], 1):
                 content += f"**Example {i}** ({lang}):\n```{lang}\n{code}\n```\n\n"
-        
+
         content += f"""## Reference Files
 
 This skill includes comprehensive documentation in `references/`:
 
 """
-        
+
         for cat in sorted(categories.keys()):
-            content += f"- **{cat}.md** - {cat.replace('_', ' ').title()} documentation\n"
-        
+            content += (
+                f"- **{cat}.md** - {cat.replace('_', ' ').title()} documentation\n"
+            )
+
         content += """
 Use `view` to read specific reference files when detailed information is needed.
 
@@ -1185,32 +1584,43 @@ To refresh this skill with updated documentation:
 1. Re-run the scraper with the same configuration
 2. The skill will be rebuilt with the latest information
 """
-        
+
         filepath = os.path.join(self.skill_dir, "SKILL.md")
-        with open(filepath, 'w', encoding='utf-8') as f:
+        with open(filepath, "w", encoding="utf-8") as f:
             f.write(content)
 
         logger.info("  ✓ SKILL.md (enhanced with %d examples)", len(example_codes))
-    
+
     def create_index(self, categories: Dict[str, List[Dict[str, Any]]]) -> None:
         """Create navigation index"""
         lines = []
         lines.append(f"# {self.name.title()} Documentation Index\n")
         lines.append("## Categories\n")
-        
+
         for cat, pages in sorted(categories.items()):
             lines.append(f"### {cat.replace('_', ' ').title()}")
             lines.append(f"**File:** `{cat}.md`")
             lines.append(f"**Pages:** {len(pages)}\n")
-        
+
         filepath = os.path.join(self.skill_dir, "references", "index.md")
-        with open(filepath, 'w', encoding='utf-8') as f:
-            f.write('\n'.join(lines))
+        with open(filepath, "w", encoding="utf-8") as f:
+            f.write("\n".join(lines))
 
         logger.info("  ✓ index.md")
-    
+
     def build_skill(self) -> bool:
-        """Build the skill from scraped data.
+        """Build skill - dispatch to legacy or reference unit pipeline.
+
+        Returns:
+            bool: True if build succeeded, False otherwise
+        """
+        if getattr(self, "use_reference_units", False):
+            return self.build_skill_with_reference_units()
+        else:
+            return self.build_skill_legacy()
+
+    def build_skill_legacy(self) -> bool:
+        """Build the skill from scraped data (legacy system).
 
         Loads scraped JSON files, categorizes pages, extracts patterns,
         and generates SKILL.md and reference files.
@@ -1234,7 +1644,11 @@ To refresh this skill with updated documentation:
 
         # Categorize
         logger.info("Categorizing pages...")
-        categories = self.smart_categorize(pages)
+        if self.config.get("llm_categorization", False):
+            logger.info("  Using LLM-based categorization (DSPy + parallel)...")
+            categories = self.llm_categorize(pages)
+        else:
+            categories = self.smart_categorize(pages)
         logger.info("  ✓ Created %d categories\n", len(categories))
 
         # Generate quick reference
@@ -1258,6 +1672,244 @@ To refresh this skill with updated documentation:
         logger.info("\n✅ Skill built: %s/", self.skill_dir)
         return True
 
+    def build_skill_with_reference_units(self) -> bool:
+        """
+        Build skill using 5-phase reference unit extraction.
+
+        Phases:
+        1. Extraction (LLM + async)
+        2. Validation (deterministic)
+        3. Generalization (LLM + mapping)
+        4. Synthesis (LLM + lineage)
+        5. Consolidation (file generation)
+
+        Returns:
+            bool: True if build succeeded, False otherwise
+        """
+        logger.info("\n" + "=" * 60)
+        logger.info("BUILDING SKILL: %s (Reference Unit Pipeline)", self.name)
+        logger.info("=" * 60 + "\n")
+
+        # Lazy imports for graceful degradation
+        try:
+            from .reference_unit_consolidator import consolidate_all_categories
+            from .reference_unit_extractor import extract_reference_units_async
+            from .reference_unit_generalizer import (
+                apply_canonical_mappings,
+                generalize_categories_and_concepts,
+                group_by_canonical,
+                save_generalization_artifacts,
+            )
+            from .reference_unit_synthesizer import (
+                synthesize_all_concepts,
+                synthesize_all_concepts_async,
+                validate_all_lineage,
+            )
+            from .reference_unit_validator import validate_all_units_async
+        except ImportError as e:
+            logger.error(f"\n❌ Failed to import reference unit modules: {e}")
+            logger.error("   Falling back to legacy system")
+            return self.build_skill_legacy()
+
+        # Load pages
+        logger.info("Loading scraped data...")
+        pages = self.load_scraped_data()
+        if not pages:
+            logger.error("✗ No scraped data found!")
+            return False
+        logger.info("  ✓ Loaded %d pages\n", len(pages))
+
+        # PHASE 1: Extraction
+        logger.info("=" * 60)
+        logger.info("PHASE 1: EXTRACTING REFERENCE UNITS")
+        logger.info("=" * 60)
+
+        # Units are saved to {data_dir}/reference_units/ by the extractor
+        units_dir = Path(self.data_dir) / "reference_units"
+        workers = getattr(self, "ru_workers", 10)
+
+        try:
+            extraction_stats = asyncio.run(
+                extract_reference_units_async(
+                    pages, Path(self.data_dir), workers=workers
+                )
+            )
+            logger.info(
+                f"✓ Extracted {extraction_stats.units_extracted} units from {extraction_stats.pages_processed} pages"
+            )
+            logger.info(f"  Errors: {extraction_stats.errors}\n")
+        except Exception as e:
+            logger.error(f"❌ Phase 1 failed: {e}")
+            import traceback
+
+            traceback.print_exc()
+            return False
+
+        # PHASE 2: Validation
+        logger.info("=" * 60)
+        logger.info("PHASE 2: VALIDATING REFERENCE UNITS")
+        logger.info("=" * 60)
+
+        code_threshold = getattr(self, "code_threshold", 1.0)
+        prose_threshold = getattr(self, "prose_threshold", 0.95)
+        max_retries = getattr(self, "max_retries", 3)
+
+        try:
+            validated_units = asyncio.run(
+                validate_all_units_async(
+                    units_dir,
+                    pages,
+                    Path(self.data_dir),
+                    workers=workers,
+                    max_retries=max_retries,
+                    code_threshold=code_threshold,
+                    prose_threshold=prose_threshold,
+                )
+            )
+            validation_rate = (
+                len([u for u in validated_units if u.validated])
+                / len(validated_units)
+                * 100
+                if validated_units
+                else 0
+            )
+            logger.info(
+                f"✓ Validated {validation_rate:.1f}% of units ({len([u for u in validated_units if u.validated])}/{len(validated_units)})\n"
+            )
+        except Exception as e:
+            logger.error(f"❌ Phase 2 failed: {e}")
+            import traceback
+
+            traceback.print_exc()
+            return False
+
+        # PHASE 3: Generalization
+        logger.info("=" * 60)
+        logger.info("PHASE 3: GENERALIZING CATEGORIES AND CONCEPTS")
+        logger.info("=" * 60)
+
+        no_generalization = getattr(self, "no_generalization", False)
+
+        if no_generalization:
+            logger.info("Generalization disabled - using raw categories/concepts")
+            # Apply identity mapping (no changes)
+            for unit in validated_units:
+                unit.canonical_category = unit.category
+                unit.canonical_concept = unit.concept
+            from .reference_unit_generalizer import group_by_canonical
+
+            grouped_units = group_by_canonical(validated_units)
+            logger.info(
+                f"✓ Using {len(set(u.category for u in validated_units))} raw categories, {len(set(u.concept for u in validated_units))} raw concepts\n"
+            )
+            guidelines = {}
+        else:
+            try:
+                cat_map, con_map, guidelines = generalize_categories_and_concepts(
+                    validated_units, self.name
+                )
+                validated_units = apply_canonical_mappings(
+                    validated_units, cat_map, con_map
+                )
+                grouped_units = group_by_canonical(validated_units)
+
+                logger.info(
+                    f"✓ Created {len(set(cat_map.values()))} canonical categories"
+                )
+                logger.info(f"  Reduced from {len(cat_map)} raw categories")
+                logger.info(
+                    f"✓ Created {len(set(con_map.values()))} canonical concepts"
+                )
+                logger.info(f"  Reduced from {len(con_map)} raw concepts\n")
+
+                # Save generalization artifacts
+                generalized_dir = Path(f"{self.data_dir}_generalized")
+                save_generalization_artifacts(
+                    grouped_units, cat_map, con_map, guidelines, generalized_dir
+                )
+            except Exception as e:
+                logger.error(f"❌ Phase 3 failed: {e}")
+                import traceback
+
+                traceback.print_exc()
+                return False
+
+        # PHASE 4: Synthesis (parallel)
+        logger.info("=" * 60)
+        logger.info("PHASE 4: SYNTHESIZING CONCEPTS (PARALLEL)")
+        logger.info("=" * 60)
+
+        synthesized_dir = Path(f"{self.data_dir}_synthesized")
+
+        try:
+            synthesized = asyncio.run(
+                synthesize_all_concepts_async(
+                    grouped_units, guidelines, synthesized_dir, max_concurrency=10
+                )
+            )
+
+            # Validate lineage
+            lineage_stats = validate_all_lineage(synthesized)
+
+            total_concepts = sum(len(concepts) for concepts in synthesized.values())
+            logger.info(
+                f"✓ Synthesized {total_concepts} concepts across {len(synthesized)} categories"
+            )
+            logger.info(
+                f"  Lineage validation: {lineage_stats.lineage_passed}/{lineage_stats.lineage_passed + lineage_stats.lineage_failed} passed ({lineage_stats.lineage_validation_rate:.1f}%)"
+            )
+            if lineage_stats.lineage_failed > 0:
+                logger.warning(
+                    f"  Failed concepts: {', '.join(lineage_stats.lineage_failures[:5])}\n"
+                )
+            else:
+                logger.info("")
+        except Exception as e:
+            logger.error(f"❌ Phase 4 failed: {e}")
+            import traceback
+
+            traceback.print_exc()
+            return False
+
+        # PHASE 5: Consolidation
+        logger.info("=" * 60)
+        logger.info("PHASE 5: CONSOLIDATING INTO MARKDOWN FILES")
+        logger.info("=" * 60)
+
+        references_dir = Path(self.skill_dir) / "references"
+
+        try:
+            stats = consolidate_all_categories(synthesized, references_dir)
+
+            logger.info(f"✓ Generated {stats.files_generated} reference files")
+            logger.info(f"  Total concepts: {stats.concepts_count}")
+            logger.info(f"  Total examples: {stats.examples_count}")
+            logger.info(f"  Total code blocks: {stats.code_blocks_count}")
+            if stats.lineage_failures:
+                logger.warning(
+                    f"  Files with lineage warnings: {len(stats.lineage_failures)}\n"
+                )
+            else:
+                logger.info("")
+        except Exception as e:
+            logger.error(f"❌ Phase 5 failed: {e}")
+            import traceback
+
+            traceback.print_exc()
+            return False
+
+        # Create SKILL.md (use legacy for now, future: use synthesized units)
+        logger.info("Creating SKILL.md...")
+        # For v1, reuse legacy categorization for SKILL.md
+        # Future: Generate from synthesized units
+        categories = {cat: [] for cat in synthesized.keys()}
+        quick_ref = []
+        self.create_enhanced_skill_md(categories, quick_ref)
+
+        logger.info("\n✅ Skill built with reference units: %s/", self.skill_dir)
+        logger.info("   References: %s/references/", self.skill_dir)
+        return True
+
 
 def validate_config(config: Dict[str, Any]) -> Tuple[List[str], List[str]]:
     """Validate configuration structure and values.
@@ -1277,91 +1929,109 @@ def validate_config(config: Dict[str, Any]) -> Tuple[List[str], List[str]]:
     warnings = []
 
     # Required fields
-    required_fields = ['name', 'base_url']
+    required_fields = ["name", "base_url"]
     for field in required_fields:
         if field not in config:
             errors.append(f"Missing required field: '{field}'")
 
     # Validate name (alphanumeric, hyphens, underscores only)
-    if 'name' in config:
-        if not re.match(r'^[a-zA-Z0-9_-]+$', config['name']):
-            errors.append(f"Invalid name: '{config['name']}' (use only letters, numbers, hyphens, underscores)")
+    if "name" in config:
+        if not re.match(r"^[a-zA-Z0-9_-]+$", config["name"]):
+            errors.append(
+                f"Invalid name: '{config['name']}' (use only letters, numbers, hyphens, underscores)"
+            )
 
     # Validate base_url
-    if 'base_url' in config:
-        if not config['base_url'].startswith(('http://', 'https://')):
-            errors.append(f"Invalid base_url: '{config['base_url']}' (must start with http:// or https://)")
+    if "base_url" in config:
+        if not config["base_url"].startswith(("http://", "https://")):
+            errors.append(
+                f"Invalid base_url: '{config['base_url']}' (must start with http:// or https://)"
+            )
 
     # Validate selectors structure
-    if 'selectors' in config:
-        if not isinstance(config['selectors'], dict):
+    if "selectors" in config:
+        if not isinstance(config["selectors"], dict):
             errors.append("'selectors' must be a dictionary")
         else:
-            recommended_selectors = ['main_content', 'title', 'code_blocks']
+            recommended_selectors = ["main_content", "title", "code_blocks"]
             for selector in recommended_selectors:
-                if selector not in config['selectors']:
+                if selector not in config["selectors"]:
                     warnings.append(f"Missing recommended selector: '{selector}'")
     else:
         warnings.append("Missing 'selectors' section (recommended)")
 
     # Validate url_patterns
-    if 'url_patterns' in config:
-        if not isinstance(config['url_patterns'], dict):
+    if "url_patterns" in config:
+        if not isinstance(config["url_patterns"], dict):
             errors.append("'url_patterns' must be a dictionary")
         else:
-            for key in ['include', 'exclude']:
-                if key in config['url_patterns']:
-                    if not isinstance(config['url_patterns'][key], list):
+            for key in ["include", "exclude"]:
+                if key in config["url_patterns"]:
+                    if not isinstance(config["url_patterns"][key], list):
                         errors.append(f"'url_patterns.{key}' must be a list")
 
     # Validate categories
-    if 'categories' in config:
-        if not isinstance(config['categories'], dict):
+    if "categories" in config:
+        if not isinstance(config["categories"], dict):
             errors.append("'categories' must be a dictionary")
         else:
-            for cat_name, keywords in config['categories'].items():
+            for cat_name, keywords in config["categories"].items():
                 if not isinstance(keywords, list):
                     errors.append(f"'categories.{cat_name}' must be a list of keywords")
 
     # Validate rate_limit
-    if 'rate_limit' in config:
+    if "rate_limit" in config:
         try:
-            rate = float(config['rate_limit'])
+            rate = float(config["rate_limit"])
             if rate < 0:
                 errors.append(f"'rate_limit' must be non-negative (got {rate})")
             elif rate > 10:
-                warnings.append(f"'rate_limit' is very high ({rate}s) - this may slow down scraping significantly")
+                warnings.append(
+                    f"'rate_limit' is very high ({rate}s) - this may slow down scraping significantly"
+                )
         except (ValueError, TypeError):
             errors.append(f"'rate_limit' must be a number (got {config['rate_limit']})")
 
     # Validate max_pages
-    if 'max_pages' in config:
-        max_p_value = config['max_pages']
+    if "max_pages" in config:
+        max_p_value = config["max_pages"]
 
         # Allow None for unlimited
         if max_p_value is None:
-            warnings.append("'max_pages' is None (unlimited) - this will scrape ALL pages. Use with caution!")
+            warnings.append(
+                "'max_pages' is None (unlimited) - this will scrape ALL pages. Use with caution!"
+            )
         else:
             try:
                 max_p = int(max_p_value)
                 # Allow -1 for unlimited
                 if max_p == -1:
-                    warnings.append("'max_pages' is -1 (unlimited) - this will scrape ALL pages. Use with caution!")
+                    warnings.append(
+                        "'max_pages' is -1 (unlimited) - this will scrape ALL pages. Use with caution!"
+                    )
                 elif max_p < 1:
-                    errors.append(f"'max_pages' must be at least 1 or -1 for unlimited (got {max_p})")
+                    errors.append(
+                        f"'max_pages' must be at least 1 or -1 for unlimited (got {max_p})"
+                    )
                 elif max_p > MAX_PAGES_WARNING_THRESHOLD:
-                    warnings.append(f"'max_pages' is very high ({max_p}) - scraping may take a very long time")
+                    warnings.append(
+                        f"'max_pages' is very high ({max_p}) - scraping may take a very long time"
+                    )
             except (ValueError, TypeError):
-                errors.append(f"'max_pages' must be an integer, -1, or null (got {config['max_pages']})")
+                errors.append(
+                    f"'max_pages' must be an integer, -1, or null (got {config['max_pages']})"
+                )
 
     # Validate start_urls if present
-    if 'start_urls' in config:
-        if not isinstance(config['start_urls'], list):
+    if "start_urls" in config:
+        if not isinstance(config["start_urls"], list):
             errors.append("'start_urls' must be a list")
         else:
-            for url in config['start_urls']:
-                if not url.startswith(('http://', 'https://')):
-                    errors.append(f"Invalid start_url: '{url}' (must start with http:// or https://)")
+            for url in config["start_urls"]:
+                if not url.startswith(("http://", "https://")):
+                    errors.append(
+                        f"Invalid start_url: '{url}' (must start with http:// or https://)"
+                    )
 
     return errors, warnings
 
@@ -1384,17 +2054,23 @@ def load_config(config_path: str) -> Dict[str, Any]:
         'react'
     """
     try:
-        with open(config_path, 'r', encoding='utf-8') as f:
+        with open(config_path, "r", encoding="utf-8") as f:
             config = json.load(f)
     except json.JSONDecodeError as e:
         logger.error("❌ Error: Invalid JSON in config file: %s", config_path)
         logger.error("   Details: %s", e)
-        logger.error("   Suggestion: Check syntax at line %d, column %d", e.lineno, e.colno)
+        logger.error(
+            "   Suggestion: Check syntax at line %d, column %d", e.lineno, e.colno
+        )
         sys.exit(1)
     except FileNotFoundError:
         logger.error("❌ Error: Config file not found: %s", config_path)
-        logger.error("   Suggestion: Create a config file or use an existing one from configs/")
-        logger.error("   Available configs: react.json, vue.json, django.json, godot.json")
+        logger.error(
+            "   Suggestion: Create a config file or use an existing one from configs/"
+        )
+        logger.error(
+            "   Available configs: react.json, vue.json, django.json, godot.json"
+        )
         sys.exit(1)
 
     # Validate config
@@ -1412,7 +2088,9 @@ def load_config(config_path: str) -> Dict[str, Any]:
         logger.error("❌ Configuration validation errors in %s:", config_path)
         for error in errors:
             logger.error("   - %s", error)
-        logger.error("\n   Suggestion: Fix the above errors or check configs/ for working examples")
+        logger.error(
+            "\n   Suggestion: Fix the above errors or check configs/ for working examples"
+        )
         sys.exit(1)
 
     return config
@@ -1433,44 +2111,46 @@ def interactive_config() -> Dict[str, Any]:
         >>> config['name']
         'react'
     """
-    logger.info("\n" + "="*60)
+    logger.info("\n" + "=" * 60)
     logger.info("Documentation to Skill Converter")
-    logger.info("="*60 + "\n")
+    logger.info("=" * 60 + "\n")
 
     config: Dict[str, Any] = {}
-    
+
     # Basic info
-    config['name'] = input("Skill name (e.g., 'react', 'godot'): ").strip()
-    config['description'] = input("Skill description: ").strip()
-    config['base_url'] = input("Base URL (e.g., https://docs.example.com/): ").strip()
-    
-    if not config['base_url'].endswith('/'):
-        config['base_url'] += '/'
-    
+    config["name"] = input("Skill name (e.g., 'react', 'godot'): ").strip()
+    config["description"] = input("Skill description: ").strip()
+    config["base_url"] = input("Base URL (e.g., https://docs.example.com/): ").strip()
+
+    if not config["base_url"].endswith("/"):
+        config["base_url"] += "/"
+
     # Selectors
     logger.info("\nCSS Selectors (press Enter for defaults):")
     selectors = {}
-    selectors['main_content'] = input("  Main content [div[role='main']]: ").strip() or "div[role='main']"
-    selectors['title'] = input("  Title [title]: ").strip() or "title"
-    selectors['code_blocks'] = input("  Code blocks [pre code]: ").strip() or "pre code"
-    config['selectors'] = selectors
-    
+    selectors["main_content"] = (
+        input("  Main content [div[role='main']]: ").strip() or "div[role='main']"
+    )
+    selectors["title"] = input("  Title [title]: ").strip() or "title"
+    selectors["code_blocks"] = input("  Code blocks [pre code]: ").strip() or "pre code"
+    config["selectors"] = selectors
+
     # URL patterns
     logger.info("\nURL Patterns (comma-separated, optional):")
     include = input("  Include: ").strip()
     exclude = input("  Exclude: ").strip()
-    config['url_patterns'] = {
-        'include': [p.strip() for p in include.split(',') if p.strip()],
-        'exclude': [p.strip() for p in exclude.split(',') if p.strip()]
+    config["url_patterns"] = {
+        "include": [p.strip() for p in include.split(",") if p.strip()],
+        "exclude": [p.strip() for p in exclude.split(",") if p.strip()],
     }
-    
+
     # Settings
     rate = input(f"\nRate limit (seconds) [{DEFAULT_RATE_LIMIT}]: ").strip()
-    config['rate_limit'] = float(rate) if rate else DEFAULT_RATE_LIMIT
+    config["rate_limit"] = float(rate) if rate else DEFAULT_RATE_LIMIT
 
     max_p = input(f"Max pages [{DEFAULT_MAX_PAGES}]: ").strip()
-    config['max_pages'] = int(max_p) if max_p else DEFAULT_MAX_PAGES
-    
+    config["max_pages"] = int(max_p) if max_p else DEFAULT_MAX_PAGES
+
     return config
 
 
@@ -1490,9 +2170,9 @@ def check_existing_data(name: str) -> Tuple[bool, int]:
     """
     data_dir = f"output/{name}_data"
     if os.path.exists(data_dir) and os.path.exists(f"{data_dir}/summary.json"):
-        with open(f"{data_dir}/summary.json", 'r', encoding='utf-8') as f:
+        with open(f"{data_dir}/summary.json", "r", encoding="utf-8") as f:
             summary = json.load(f)
-        return True, summary.get('total_pages', 0)
+        return True, summary.get("total_pages", 0)
     return False, 0
 
 
@@ -1512,48 +2192,158 @@ def setup_argument_parser() -> argparse.ArgumentParser:
         configs/react.json
     """
     parser = argparse.ArgumentParser(
-        description='Convert documentation websites to Claude skills',
-        formatter_class=argparse.RawDescriptionHelpFormatter
+        description="Convert documentation websites to Claude skills",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
     )
 
-    parser.add_argument('--interactive', '-i', action='store_true',
-                       help='Interactive configuration mode')
-    parser.add_argument('--config', '-c', type=str,
-                       help='Load configuration from file (e.g., configs/godot.json)')
-    parser.add_argument('--name', type=str,
-                       help='Skill name')
-    parser.add_argument('--url', type=str,
-                       help='Base documentation URL')
-    parser.add_argument('--description', '-d', type=str,
-                       help='Skill description')
-    parser.add_argument('--skip-scrape', action='store_true',
-                       help='Skip scraping, use existing data')
-    parser.add_argument('--dry-run', action='store_true',
-                       help='Preview what will be scraped without actually scraping')
-    parser.add_argument('--enhance', action='store_true',
-                       help='Enhance SKILL.md using Claude API after building (requires API key)')
-    parser.add_argument('--enhance-local', action='store_true',
-                       help='Enhance SKILL.md using Claude Code (no API key needed, runs in background)')
-    parser.add_argument('--interactive-enhancement', action='store_true',
-                       help='Open terminal window for enhancement (use with --enhance-local)')
-    parser.add_argument('--api-key', type=str,
-                       help='Anthropic API key for --enhance (or set ANTHROPIC_API_KEY)')
-    parser.add_argument('--resume', action='store_true',
-                       help='Resume from last checkpoint (for interrupted scrapes)')
-    parser.add_argument('--fresh', action='store_true',
-                       help='Clear checkpoint and start fresh')
-    parser.add_argument('--rate-limit', '-r', type=float, metavar='SECONDS',
-                       help=f'Override rate limit in seconds (default: from config or {DEFAULT_RATE_LIMIT}). Use 0 for no delay.')
-    parser.add_argument('--workers', '-w', type=int, metavar='N',
-                       help='Number of parallel workers for faster scraping (default: 1, max: 10)')
-    parser.add_argument('--async', dest='async_mode', action='store_true',
-                       help='Enable async mode for better parallel performance (2-3x faster than threads)')
-    parser.add_argument('--no-rate-limit', action='store_true',
-                       help='Disable rate limiting completely (same as --rate-limit 0)')
-    parser.add_argument('--verbose', '-v', action='store_true',
-                       help='Enable verbose output (DEBUG level logging)')
-    parser.add_argument('--quiet', '-q', action='store_true',
-                       help='Minimize output (WARNING level logging only)')
+    parser.add_argument(
+        "--interactive",
+        "-i",
+        action="store_true",
+        help="Interactive configuration mode",
+    )
+    parser.add_argument(
+        "--config",
+        "-c",
+        type=str,
+        help="Load configuration from file (e.g., configs/godot.json)",
+    )
+    parser.add_argument("--name", type=str, help="Skill name")
+    parser.add_argument("--url", type=str, help="Base documentation URL")
+    parser.add_argument("--description", "-d", type=str, help="Skill description")
+    parser.add_argument(
+        "--skip-scrape", action="store_true", help="Skip scraping, use existing data"
+    )
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Preview what will be scraped without actually scraping",
+    )
+    parser.add_argument(
+        "--enhance",
+        action="store_true",
+        help="Enhance SKILL.md using Claude API after building (requires API key)",
+    )
+    parser.add_argument(
+        "--enhance-local",
+        action="store_true",
+        help="Enhance SKILL.md using Claude Code (no API key needed, runs in background)",
+    )
+    parser.add_argument(
+        "--interactive-enhancement",
+        action="store_true",
+        help="Open terminal window for enhancement (use with --enhance-local)",
+    )
+    parser.add_argument(
+        "--api-key",
+        type=str,
+        help="Anthropic API key for --enhance (or set ANTHROPIC_API_KEY)",
+    )
+    parser.add_argument(
+        "--resume",
+        action="store_true",
+        help="Resume from last checkpoint (for interrupted scrapes)",
+    )
+    parser.add_argument(
+        "--fresh", action="store_true", help="Clear checkpoint and start fresh"
+    )
+    parser.add_argument(
+        "--rate-limit",
+        "-r",
+        type=float,
+        metavar="SECONDS",
+        help=f"Override rate limit in seconds (default: from config or {DEFAULT_RATE_LIMIT}). Use 0 for no delay.",
+    )
+    parser.add_argument(
+        "--workers",
+        "-w",
+        type=int,
+        metavar="N",
+        help="Number of parallel workers for faster scraping (default: 1, max: 10)",
+    )
+    parser.add_argument(
+        "--async",
+        dest="async_mode",
+        action="store_true",
+        help="Enable async mode for better parallel performance (2-3x faster than threads)",
+    )
+    parser.add_argument(
+        "--no-rate-limit",
+        action="store_true",
+        help="Disable rate limiting completely (same as --rate-limit 0)",
+    )
+    parser.add_argument(
+        "--verbose",
+        "-v",
+        action="store_true",
+        help="Enable verbose output (DEBUG level logging)",
+    )
+    parser.add_argument(
+        "--quiet",
+        "-q",
+        action="store_true",
+        help="Minimize output (WARNING level logging only)",
+    )
+    parser.add_argument(
+        "--deduplicate",
+        type=str,
+        choices=["1", "2", "3", "all", "none"],
+        default="none",
+        help="Apply deduplication: 1=exact, 2=semantic, 3=LLM, all=all phases, none=skip (default: none)",
+    )
+    parser.add_argument(
+        "--dry-run-dedup",
+        action="store_true",
+        help="Show deduplication changes without applying (use with --deduplicate)",
+    )
+
+    # Reference unit pipeline flags (after --dry-run-dedup)
+    parser.add_argument(
+        "--use-reference-units",
+        action="store_true",
+        help="Use reference unit extraction pipeline (5 phases, experimental)",
+    )
+    parser.add_argument(
+        "--no-generalization",
+        action="store_true",
+        help="Disable LLM category/concept generalization (Phase 3)",
+    )
+    parser.add_argument(
+        "--code-threshold",
+        type=float,
+        default=1.0,
+        help="Code substring match threshold (0.0-1.0, default: 1.0 = 100%% exact)",
+    )
+    parser.add_argument(
+        "--prose-threshold",
+        type=float,
+        default=0.95,
+        help="Prose similarity threshold (0.0-1.0, default: 0.95)",
+    )
+    parser.add_argument(
+        "--max-retries",
+        type=int,
+        default=3,
+        help="Maximum validation retries per unit (default: 3)",
+    )
+    parser.add_argument(
+        "--ru-workers",
+        type=int,
+        default=10,
+        help="Parallel workers for Phase 1 extraction (default: 10)",
+    )
+    parser.add_argument(
+        "--similarity-threshold",
+        type=float,
+        default=0.85,
+        help="Minimum similarity for Phase 2 clustering (0.0-1.0, default: 0.85, recommended: 0.95 for near-duplicates)",
+    )
+    parser.add_argument(
+        "--min-cluster-size",
+        type=int,
+        default=5,
+        help="Minimum paragraphs per cluster for Phase 2 (default: 5)",
+    )
 
     return parser
 
@@ -1587,25 +2377,25 @@ def get_configuration(args: argparse.Namespace) -> Dict[str, Any]:
         config = interactive_config()
     else:
         config = {
-            'name': args.name,
-            'description': args.description or f'Use when working with {args.name}',
-            'base_url': args.url,
-            'selectors': {
-                'main_content': "div[role='main']",
-                'title': 'title',
-                'code_blocks': 'pre code'
+            "name": args.name,
+            "description": args.description or f"Use when working with {args.name}",
+            "base_url": args.url,
+            "selectors": {
+                "main_content": "div[role='main']",
+                "title": "title",
+                "code_blocks": "pre code",
             },
-            'url_patterns': {'include': [], 'exclude': []},
-            'rate_limit': DEFAULT_RATE_LIMIT,
-            'max_pages': DEFAULT_MAX_PAGES
+            "url_patterns": {"include": [], "exclude": []},
+            "rate_limit": DEFAULT_RATE_LIMIT,
+            "max_pages": DEFAULT_MAX_PAGES,
         }
 
     # Apply CLI overrides for rate limiting
     if args.no_rate_limit:
-        config['rate_limit'] = 0
+        config["rate_limit"] = 0
         logger.info("⚡ Rate limiting disabled")
     elif args.rate_limit is not None:
-        config['rate_limit'] = args.rate_limit
+        config["rate_limit"] = args.rate_limit
         if args.rate_limit == 0:
             logger.info("⚡ Rate limiting disabled")
         else:
@@ -1615,28 +2405,68 @@ def get_configuration(args: argparse.Namespace) -> Dict[str, Any]:
     if args.workers:
         # Validate workers count
         if args.workers < 1:
-            logger.error("❌ Error: --workers must be at least 1 (got %d)", args.workers)
+            logger.error(
+                "❌ Error: --workers must be at least 1 (got %d)", args.workers
+            )
             logger.error("   Suggestion: Use --workers 1 (default) or omit the flag")
             sys.exit(1)
         if args.workers > 10:
-            logger.warning("⚠️  Warning: --workers capped at 10 (requested %d)", args.workers)
+            logger.warning(
+                "⚠️  Warning: --workers capped at 10 (requested %d)", args.workers
+            )
             args.workers = 10
-        config['workers'] = args.workers
+        config["workers"] = args.workers
         if args.workers > 1:
             logger.info("🚀 Parallel scraping enabled: %d workers", args.workers)
 
     # Apply CLI override for async mode
     if args.async_mode:
-        config['async_mode'] = True
-        if config.get('workers', 1) > 1:
+        config["async_mode"] = True
+        if config.get("workers", 1) > 1:
             logger.info("⚡ Async mode enabled (2-3x faster than threads)")
         else:
-            logger.warning("⚠️  Async mode enabled but workers=1. Consider using --workers 4 for better performance")
+            logger.warning(
+                "⚠️  Async mode enabled but workers=1. Consider using --workers 4 for better performance"
+            )
+
+    # Apply CLI overrides for reference unit pipeline
+    if hasattr(args, "use_reference_units") and args.use_reference_units:
+        config["use_reference_units"] = True
+        logger.info("🔬 Reference unit pipeline enabled (experimental)")
+
+    if hasattr(args, "no_generalization") and args.no_generalization:
+        config["no_generalization"] = True
+        logger.info("  ⚠️  Category/concept generalization disabled")
+
+    if hasattr(args, "code_threshold") and args.code_threshold is not None:
+        config["code_threshold"] = args.code_threshold
+        if args.code_threshold < 1.0:
+            logger.info(
+                f"  Code threshold: {args.code_threshold * 100:.0f}% (allows fuzzy matching)"
+            )
+
+    if hasattr(args, "prose_threshold") and args.prose_threshold is not None:
+        config["prose_threshold"] = args.prose_threshold
+        logger.info(f"  Prose threshold: {args.prose_threshold * 100:.0f}%")
+
+    if hasattr(args, "max_retries") and args.max_retries is not None:
+        config["max_retries"] = args.max_retries
+
+    if hasattr(args, "ru_workers") and args.ru_workers is not None:
+        if args.ru_workers < 1 or args.ru_workers > 20:
+            logger.warning(
+                f"⚠️  RU workers capped between 1-20 (requested {args.ru_workers})"
+            )
+            args.ru_workers = max(1, min(20, args.ru_workers))
+        config["ru_workers"] = args.ru_workers
+        logger.info(f"  Parallel extraction: {args.ru_workers} workers")
 
     return config
 
 
-def execute_scraping_and_building(config: Dict[str, Any], args: argparse.Namespace) -> Optional['DocToSkillConverter']:
+def execute_scraping_and_building(
+    config: Dict[str, Any], args: argparse.Namespace
+) -> Optional["DocToSkillConverter"]:
     """Execute the scraping and skill building process.
 
     Handles dry run mode, existing data checks, scraping with checkpoints,
@@ -1668,23 +2498,24 @@ def execute_scraping_and_building(config: Dict[str, Any], args: argparse.Namespa
         converter.scrape_all()
 
         logger.info("\n📋 Configuration Summary:")
-        logger.info("   Name: %s", config['name'])
-        logger.info("   Base URL: %s", config['base_url'])
-        logger.info("   Max pages: %d", config.get('max_pages', DEFAULT_MAX_PAGES))
-        logger.info("   Rate limit: %ss", config.get('rate_limit', DEFAULT_RATE_LIMIT))
-        logger.info("   Categories: %d", len(config.get('categories', {})))
+        logger.info("   Name: %s", config["name"])
+        logger.info("   Base URL: %s", config["base_url"])
+        logger.info("   Max pages: %d", config.get("max_pages", DEFAULT_MAX_PAGES))
+        logger.info("   Rate limit: %ss", config.get("rate_limit", DEFAULT_RATE_LIMIT))
+        logger.info("   Categories: %d", len(config.get("categories", {})))
         return None
 
     # Check for existing data
-    exists, page_count = check_existing_data(config['name'])
+    exists, page_count = check_existing_data(config["name"])
 
     if exists and not args.skip_scrape and not args.fresh:
         # Check force_rescrape flag from config
-        if config.get('force_rescrape', False):
+        if config.get("force_rescrape", False):
             # Auto-delete cached data and rescrape
             logger.info("\n✓ Found existing data: %d pages", page_count)
             logger.info("  force_rescrape enabled - deleting cached data and rescaping")
             import shutil
+
             data_dir = f"output/{config['name']}_data"
             if os.path.exists(data_dir):
                 shutil.rmtree(data_dir)
@@ -1693,7 +2524,7 @@ def execute_scraping_and_building(config: Dict[str, Any], args: argparse.Namespa
             # Only prompt if force_rescrape is False
             logger.info("\n✓ Found existing data: %d pages", page_count)
             response = input("Use existing data? (y/n): ").strip().lower()
-            if response == 'y':
+            if response == "y":
                 args.skip_scrape = True
     elif exists and args.fresh:
         logger.info("\n✓ Found existing data: %d pages", page_count)
@@ -1722,9 +2553,12 @@ def execute_scraping_and_building(config: Dict[str, Any], args: argparse.Namespa
             if converter.checkpoint_enabled:
                 converter.save_checkpoint()
                 logger.info("💾 Progress saved to checkpoint")
-                logger.info("   Resume with: --config %s --resume", args.config if args.config else 'config.json')
+                logger.info(
+                    "   Resume with: --config %s --resume",
+                    args.config if args.config else "config.json",
+                )
             response = input("Continue with skill building? (y/n): ").strip().lower()
-            if response != 'y':
+            if response != "y":
                 return None
     else:
         logger.info("\n⏭️  Skipping scrape, using existing data")
@@ -1735,7 +2569,248 @@ def execute_scraping_and_building(config: Dict[str, Any], args: argparse.Namespa
     if not success:
         sys.exit(1)
 
+    # Apply deduplication if requested
+    if hasattr(args, "deduplicate") and args.deduplicate != "none":
+        execute_deduplication(config, args)
+
     return converter
+
+
+def execute_deduplication(config: Dict[str, Any], args: argparse.Namespace) -> None:
+    """Execute reference file deduplication (Phase 1, 2, and/or 3).
+
+    Phases:
+    - Phase 1: Exact deduplication (content hashing, boilerplate removal)
+    - Phase 2: Semantic clustering with embeddings (RAG-enhanced)
+    - Phase 3: LLM-enhanced validation with Claude Haiku 4.5 (optional)
+
+    Args:
+        config: Configuration dictionary with skill name
+        args: Parsed command-line arguments with deduplication flags
+
+    Example:
+        >>> execute_deduplication(config, args)  # Runs phases based on --deduplicate flag
+    """
+    from pathlib import Path
+
+    skill_dir = Path(f"output/{config['name']}")
+    references_dir = skill_dir / "references"
+
+    if not references_dir.exists():
+        logger.warning("\n⚠ No references directory found - skipping deduplication")
+        return
+
+    # Import deduplication modules (lazy import for graceful degradation)
+    try:
+        from .deduplicator import deduplicate_directory, generate_dedup_report
+    except ImportError as e:
+        logger.error(f"\n❌ Failed to import deduplication module: {e}")
+        return
+
+    phases = []
+    if args.deduplicate == "all":
+        phases = ["1", "2", "3"]
+    else:
+        phases = [args.deduplicate]
+
+    logger.info("\n" + "=" * 70)
+    logger.info("REFERENCE FILE DEDUPLICATION")
+    logger.info("=" * 70)
+    logger.info(f"Phases to run: {', '.join(f'Phase {p}' for p in phases)}")
+    logger.info(
+        f"Dry run: {'Yes (no changes will be made)' if args.dry_run_dedup else 'No'}"
+    )
+    logger.info("=" * 70 + "\n")
+
+    # Phase 1: Exact deduplication
+    if "1" in phases:
+        logger.info("\n" + "=" * 70)
+        logger.info("PHASE 1: EXACT DEDUPLICATION")
+        logger.info("=" * 70)
+        logger.info(
+            "Removing exact duplicates, boilerplate, and navigation artifacts...\n"
+        )
+
+        try:
+            stats_dict = deduplicate_directory(
+                references_dir,
+                pattern="*.md",
+                create_backup=not args.dry_run_dedup,
+                dry_run=args.dry_run_dedup,
+            )
+
+            report = generate_dedup_report(stats_dict)
+            print(report)
+
+            if args.dry_run_dedup:
+                logger.info("\n✓ Phase 1 dry run complete (no changes made)")
+            else:
+                logger.info("\n✅ Phase 1 complete - reference files deduplicated")
+                logger.info("   Backups saved with .original extension")
+
+        except Exception as e:
+            logger.error(f"\n❌ Phase 1 failed: {e}")
+            import traceback
+
+            traceback.print_exc()
+            return
+
+    # Phase 2: Semantic clustering
+    if "2" in phases:
+        logger.info("\n" + "=" * 70)
+        logger.info("PHASE 2: SEMANTIC CLUSTERING (RAG-Enhanced)")
+        logger.info("=" * 70)
+        logger.info("Clustering similar content with embeddings...\n")
+
+        try:
+            from .deduplicator import deduplicate_exact, extract_paragraphs
+            from .embedding_clusterer import (
+                check_dependencies,
+                cluster_and_compress_file,
+                generate_cluster_report,
+            )
+
+            # Check dependencies
+            all_available, missing = check_dependencies()
+            if not all_available:
+                logger.error(
+                    f"\n❌ Phase 2 requires additional packages: {', '.join(missing)}"
+                )
+                logger.error("   Install with: pip install skill-seekers[rag]")
+                return
+
+            # Process each reference file
+            total_stats = None
+            for md_file in references_dir.glob("*.md"):
+                if md_file.suffix == ".md" and not str(md_file).endswith(".original"):
+                    logger.info(f"\nProcessing {md_file.name}...")
+
+                    # Read file
+                    with open(md_file, "r", encoding="utf-8") as f:
+                        content = f.read()
+
+                    # Create backup if not dry run and backup doesn't exist
+                    backup_path = Path(str(md_file) + ".original")
+                    if not args.dry_run_dedup and not backup_path.exists():
+                        backup_path.write_text(content, encoding="utf-8")
+
+                    # Extract and deduplicate paragraphs (Phase 1 already done, but need structure)
+                    paragraphs = extract_paragraphs(content, str(md_file))
+
+                    # Cluster and compress
+                    stats, compressed = cluster_and_compress_file(
+                        md_file,
+                        paragraphs,
+                        output_path=md_file if not args.dry_run_dedup else None,
+                        model_key="bge-large",
+                        min_cluster_size=args.min_cluster_size,
+                        similarity_threshold=args.similarity_threshold,
+                        add_cross_references=True,
+                        dry_run=args.dry_run_dedup,
+                    )
+
+                    print(generate_cluster_report(stats))
+
+                    if not total_stats:
+                        total_stats = stats
+                    else:
+                        # Aggregate stats
+                        total_stats.clusters_found += stats.clusters_found
+                        total_stats.clusters_compressed += stats.clusters_compressed
+                        total_stats.paragraphs_clustered += stats.paragraphs_clustered
+                        total_stats.unique_paragraphs += stats.unique_paragraphs
+                        total_stats.duplicates_removed += stats.duplicates_removed
+                        total_stats.bytes_saved += stats.bytes_saved
+
+            if args.dry_run_dedup:
+                logger.info("\n✓ Phase 2 dry run complete (no changes made)")
+            else:
+                logger.info("\n✅ Phase 2 complete - semantic clustering applied")
+
+        except ImportError as e:
+            logger.error(f"\n❌ Phase 2 not available: {e}")
+            logger.error("   Install with: pip install skill-seekers[rag]")
+            return
+        except Exception as e:
+            logger.error(f"\n❌ Phase 2 failed: {e}")
+            import traceback
+
+            traceback.print_exc()
+            return
+
+    # Phase 3: LLM-enhanced validation
+    if "3" in phases:
+        logger.info("\n" + "=" * 70)
+        logger.info("PHASE 3: LLM-ENHANCED VALIDATION (Claude Haiku 4.5)")
+        logger.info("=" * 70)
+        logger.info("Validating deduplication with Claude Haiku 4.5...\n")
+
+        try:
+            from .deduplicator import extract_paragraphs
+            from .embedding_clusterer import (
+                cluster_paragraphs,
+                generate_embeddings,
+                get_embedding_model,
+            )
+            from .haiku_enhancer import check_api_key, validate_deduplication
+
+            if not check_api_key():
+                logger.error("\n❌ Phase 3 requires ANTHROPIC_API_KEY")
+                logger.error("   Set with: export ANTHROPIC_API_KEY=sk-ant-...")
+                return
+
+            # Collect clusters from all reference files
+            all_clusters = []
+            model = get_embedding_model("bge-large")
+
+            for md_file in references_dir.glob("*.md"):
+                if md_file.suffix == ".md" and not str(md_file).endswith(".original"):
+                    logger.info(f"\nClustering {md_file.name} for LLM review...")
+
+                    with open(md_file, "r", encoding="utf-8") as f:
+                        content = f.read()
+
+                    paragraphs = extract_paragraphs(content, str(md_file))
+                    embeddings = generate_embeddings(
+                        paragraphs, model=model, show_progress=False
+                    )
+                    clusters = cluster_paragraphs(
+                        paragraphs,
+                        embeddings,
+                        min_cluster_size=args.min_cluster_size,
+                        similarity_threshold=args.similarity_threshold,
+                    )
+                    all_clusters.extend(clusters)
+
+            logger.info(f"\nFound {len(all_clusters)} clusters for LLM review")
+
+            # Validate with Haiku
+            suggestions = validate_deduplication(
+                all_clusters, auto_approve_high_confidence=False
+            )
+
+            approved = [s for s in suggestions if s.approved]
+            logger.info(
+                f"\n✅ Phase 3 complete - {len(approved)}/{len(suggestions)} suggestions approved"
+            )
+
+            if args.dry_run_dedup:
+                logger.info("   Dry run mode - no changes applied")
+
+        except ImportError as e:
+            logger.error(f"\n❌ Phase 3 not available: {e}")
+            logger.error("   Install with: pip install anthropic")
+            return
+        except Exception as e:
+            logger.error(f"\n❌ Phase 3 failed: {e}")
+            import traceback
+
+            traceback.print_exc()
+            return
+
+    logger.info("\n" + "=" * 70)
+    logger.info("DEDUPLICATION COMPLETE")
+    logger.info("=" * 70 + "\n")
 
 
 def execute_enhancement(config: Dict[str, Any], args: argparse.Namespace) -> None:
@@ -1765,9 +2840,13 @@ def execute_enhancement(config: Dict[str, Any], args: argparse.Namespace) -> Non
         logger.info("=" * 60 + "\n")
 
         try:
-            enhance_cmd = ['python3', 'cli/enhance_skill.py', f'output/{config["name"]}/']
+            enhance_cmd = [
+                "python3",
+                "cli/enhance_skill.py",
+                f"output/{config['name']}/",
+            ]
             if args.api_key:
-                enhance_cmd.extend(['--api-key', args.api_key])
+                enhance_cmd.extend(["--api-key", args.api_key])
 
             result = subprocess.run(enhance_cmd, check=True)
             if result.returncode == 0:
@@ -1776,7 +2855,7 @@ def execute_enhancement(config: Dict[str, Any], args: argparse.Namespace) -> Non
             logger.warning("\n⚠ Enhancement failed, but skill was still built")
         except FileNotFoundError:
             logger.warning("\n⚠ enhance_skill.py not found. Run manually:")
-            logger.info("  skill-seekers-enhance output/%s/", config['name'])
+            logger.info("  skill-seekers-enhance output/%s/", config["name"])
 
     # Optional enhancement with Claude Code (local, no API key)
     if args.enhance_local:
@@ -1788,9 +2867,9 @@ def execute_enhancement(config: Dict[str, Any], args: argparse.Namespace) -> Non
         logger.info("=" * 60 + "\n")
 
         try:
-            enhance_cmd = ['skill-seekers-enhance', f'output/{config["name"]}/']
+            enhance_cmd = ["skill-seekers-enhance", f"output/{config['name']}/"]
             if args.interactive_enhancement:
-                enhance_cmd.append('--interactive-enhancement')
+                enhance_cmd.append("--interactive-enhancement")
 
             result = subprocess.run(enhance_cmd, check=True)
 
@@ -1800,20 +2879,27 @@ def execute_enhancement(config: Dict[str, Any], args: argparse.Namespace) -> Non
             logger.warning("\n⚠ Enhancement failed, but skill was still built")
         except FileNotFoundError:
             logger.warning("\n⚠ skill-seekers-enhance command not found. Run manually:")
-            logger.info("  skill-seekers-enhance output/%s/", config['name'])
+            logger.info("  skill-seekers-enhance output/%s/", config["name"])
 
     # Print packaging instructions
     logger.info("\n📦 Package your skill:")
-    logger.info("  skill-seekers-package output/%s/", config['name'])
+    logger.info("  skill-seekers-package output/%s/", config["name"])
 
     # Suggest enhancement if not done
     if not args.enhance and not args.enhance_local:
         logger.info("\n💡 Optional: Enhance SKILL.md with Claude:")
-        logger.info("  Local (recommended):  skill-seekers-enhance output/%s/", config['name'])
+        logger.info(
+            "  Local (recommended):  skill-seekers-enhance output/%s/", config["name"]
+        )
         logger.info("                        or re-run with: --enhance-local")
-        logger.info("  API-based:            skill-seekers-enhance-api output/%s/", config['name'])
+        logger.info(
+            "  API-based:            skill-seekers-enhance-api output/%s/",
+            config["name"],
+        )
         logger.info("                        or re-run with: --enhance")
-        logger.info("\n💡 Tip: Use --interactive-enhancement with --enhance-local to open terminal window")
+        logger.info(
+            "\n💡 Tip: Use --interactive-enhancement with --enhance-local to open terminal window"
+        )
 
 
 def main() -> None:

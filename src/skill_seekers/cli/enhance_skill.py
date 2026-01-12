@@ -149,6 +149,12 @@ IMPORTANT:
 - Maintain the markdown structure for Claude skills
 - Keep code examples properly formatted with language tags
 
+STYLE GUIDELINES:
+- Write in objective, technical reference style
+- AVOID second-person pronouns ("you", "your", "you'll", "you're")
+- Use imperative mood ("Use X to...", "Configure Y by...") or passive voice instead
+- Example: Instead of "You can use this utility", write "This utility enables..." or "Use this utility to..."
+
 OUTPUT:
 Return ONLY the complete SKILL.md content, starting with the frontmatter (---).
 """
@@ -250,9 +256,9 @@ Examples:
     parser.add_argument('--api-key', type=str,
                        help='Platform API key (or set environment variable)')
     parser.add_argument('--target',
-                       choices=['claude', 'gemini', 'openai'],
-                       default='claude',
-                       help='Target LLM platform (default: claude)')
+                       choices=['claude', 'agentic', 'gemini', 'openai'],
+                       default='agentic',
+                       help='Target LLM platform (default: agentic)')
     parser.add_argument('--dry-run', action='store_true',
                        help='Show what would be done without calling API')
 

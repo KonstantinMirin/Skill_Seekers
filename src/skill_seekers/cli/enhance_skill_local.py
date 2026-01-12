@@ -260,6 +260,12 @@ IMPORTANT:
 - Keep the frontmatter (---\\nname: ...\\n---) intact
 - Use proper markdown formatting
 
+STYLE GUIDELINES:
+- Write in objective, technical reference style
+- AVOID second-person pronouns ("you", "your", "you'll", "you're")
+- Use imperative mood ("Use X to...", "Configure Y by...") or passive voice instead
+- Example: Instead of "You can use this utility", write "This utility enables..." or "Use this utility to..."
+
 SAVE THE RESULT:
 Save the complete enhanced SKILL.md to: {self.skill_md_path.absolute()}
 

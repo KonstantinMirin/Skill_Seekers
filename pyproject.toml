@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "skill-seekers"
-version = "2.5.2"
+version = "3.0.0"
 description = "Convert documentation websites, GitHub repositories, and PDFs into Claude AI skills"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -57,6 +57,9 @@ dependencies = [
     "Pygments>=2.19.2",
     "pathspec>=0.12.1",
     "networkx>=3.0",
+    "anthropic>=0.40.0",
+    "python-frontmatter>=1.1.0",
+    "dspy-ai>=2.5.0",
 ]
 
 [project.optional-dependencies]
@@ -87,6 +90,13 @@ all-llms = [
     "openai>=1.0.0",
 ]
 
+# RAG and deduplication support (Phase 2+3)
+rag = [
+    "sentence-transformers>=2.2.0",  # Embedding models (BGE-large, mpnet)
+    "chromadb>=0.4.0",                # Local vector database
+    "scikit-learn>=1.3.0",            # K-means clustering
+]
+
 # All optional dependencies combined (dev dependencies now in [dependency-groups])
 all = [
     "mcp>=1.25,<2",
@@ -97,6 +107,9 @@ all = [
     "sse-starlette>=3.0.2",
     "google-generativeai>=0.8.0",
     "openai>=1.0.0",
+    "sentence-transformers>=2.2.0",
+    "chromadb>=0.4.0",
+    "scikit-learn>=1.3.0",
 ]
 
 [project.urls]
@@ -115,6 +128,7 @@ skill-seekers-github = "skill_seekers.cli.github_scraper:main"
 skill-seekers-pdf = "skill_seekers.cli.pdf_scraper:main"
 skill-seekers-unified = "skill_seekers.cli.unified_scraper:main"
 skill-seekers-enhance = "skill_seekers.cli.enhance_skill_local:main"
+skill-seekers-validate = "skill_seekers.cli.validator:main"
 skill-seekers-package = "skill_seekers.cli.package_skill:main"
 skill-seekers-upload = "skill_seekers.cli.upload_skill:main"
 skill-seekers-estimate = "skill_seekers.cli.estimate_pages:main"

@@ -13,6 +13,7 @@ Commands:
     pdf           Extract from PDF file
     unified       Multi-source scraping (docs + GitHub + PDF)
     enhance       AI-powered enhancement (local, no API key)
+    validate      Validate SKILL.md structure and quality
     package       Package skill into .zip file
     upload        Upload skill to Claude
     estimate      Estimate page count before scraping
@@ -26,8 +27,8 @@ Examples:
     skill-seekers install-agent output/react/ --agent cursor
 """
 
-import sys
 import argparse
+import sys
 from typing import List, Optional
 
 
@@ -56,58 +57,73 @@ Examples:
   skill-seekers upload output/react.zip
 
 For more information: https://github.com/yusufkaraaslan/Skill_Seekers
-        """
+        """,
     )
 
-    parser.add_argument(
-        "--version",
-        action="version",
-        version="%(prog)s 2.5.1"
-    )
+    parser.add_argument("--version", action="version", version="%(prog)s 3.0.0")
 
     subparsers = parser.add_subparsers(
         dest="command",
         title="commands",
         description="Available Skill Seekers commands",
-        help="Command to run"
+        help="Command to run",
     )
 
     # === scrape subcommand ===
     scrape_parser = subparsers.add_parser(
         "scrape",
         help="Scrape documentation website",
-        description="Scrape documentation website and generate skill"
+        description="Scrape documentation website and generate skill",
     )
     scrape_parser.add_argument("--config", help="Config JSON file")
     scrape_parser.add_argument("--name", help="Skill name")
     scrape_parser.add_argument("--url", help="Documentation URL")
     scrape_parser.add_argument("--description", help="Skill description")
-    scrape_parser.add_argument("--skip-scrape", action="store_true", help="Skip scraping, use cached data")
-    scrape_parser.add_argument("--enhance", action="store_true", help="AI enhancement (API)")
-    scrape_parser.add_argument("--enhance-local", action="store_true", help="AI enhancement (local)")
+    scrape_parser.add_argument(
+        "--skip-scrape", action="store_true", help="Skip scraping, use cached data"
+    )
+    scrape_parser.add_argument(
+        "--enhance", action="store_true", help="AI enhancement (API)"
+    )
+    scrape_parser.add_argument(
+        "--enhance-local", action="store_true", help="AI enhancement (local)"
+    )
     scrape_parser.add_argument("--dry-run", action="store_true", help="Dry run mode")
-    scrape_parser.add_argument("--async", dest="async_mode", action="store_true", help="Use async scraping")
+    scrape_parser.add_argument(
+        "--async", dest="async_mode", action="store_true", help="Use async scraping"
+    )
     scrape_parser.add_argument("--workers", type=int, help="Number of async workers")
+    scrape_parser.add_argument(
+        "--use-reference-units",
+        action="store_true",
+        help="Use reference unit extraction pipeline (experimental)",
+    )
 
     # === github subcommand ===
     github_parser = subparsers.add_parser(
         "github",
         help="Scrape GitHub repository",
-        description="Scrape GitHub repository and generate skill"
+        description="Scrape GitHub repository and generate skill",
     )
     github_parser.add_argument("--config", help="Config JSON file")
     github_parser.add_argument("--repo", help="GitHub repo (owner/repo)")
     github_parser.add_argument("--name", help="Skill name")
     github_parser.add_argument("--description", help="Skill description")
-    github_parser.add_argument("--enhance", action="store_true", help="AI enhancement (API)")
-    github_parser.add_argument("--enhance-local", action="store_true", help="AI enhancement (local)")
-    github_parser.add_argument("--api-key", type=str, help="Anthropic API key for --enhance")
+    github_parser.add_argument(
+        "--enhance", action="store_true", help="AI enhancement (API)"
+    )
+    github_parser.add_argument(
+        "--enhance-local", action="store_true", help="AI enhancement (local)"
+    )
+    github_parser.add_argument(
+        "--api-key", type=str, help="Anthropic API key for --enhance"
+    )
 
     # === pdf subcommand ===
     pdf_parser = subparsers.add_parser(
         "pdf",
         help="Extract from PDF file",
-        description="Extract content from PDF and generate skill"
+        description="Extract content from PDF and generate skill",
     )
     pdf_parser.add_argument("--config", help="Config JSON file")
     pdf_parser.add_argument("--pdf", help="PDF file path")
@@ -119,35 +135,74 @@ For more information: https://github.com/yusufkaraaslan/Skill_Seekers
     unified_parser = subparsers.add_parser(
         "unified",
         help="Multi-source scraping (docs + GitHub + PDF)",
-        description="Combine multiple sources into one skill"
+        description="Combine multiple sources into one skill",
     )
-    unified_parser.add_argument("--config", required=True, help="Unified config JSON file")
-    unified_parser.add_argument("--merge-mode", help="Merge mode (rule-based, claude-enhanced)")
+    unified_parser.add_argument(
+        "--config", required=True, help="Unified config JSON file"
+    )
+    unified_parser.add_argument(
+        "--merge-mode", help="Merge mode (rule-based, claude-enhanced)"
+    )
     unified_parser.add_argument("--dry-run", action="store_true", help="Dry run mode")
 
     # === enhance subcommand ===
     enhance_parser = subparsers.add_parser(
         "enhance",
-        help="AI-powered enhancement (local, no API key)",
-        description="Enhance SKILL.md using Claude Code (local)"
+        help="AI-powered SKILL.md enhancement",
+        description="Enhance SKILL.md using various AI platforms",
     )
     enhance_parser.add_argument("skill_directory", help="Skill directory path")
+    enhance_parser.add_argument(
+        "--target",
+        choices=["claude", "agentic", "gemini", "openai"],
+        default="agentic",
+        help="Target platform (default: agentic)",
+    )
+    enhance_parser.add_argument(
+        "--mode",
+        choices=["api", "local"],
+        default="api",
+        help="Enhancement mode: 'api' or 'local' (default: api)",
+    )
+    enhance_parser.add_argument(
+        "--api-key", help="API key (optional, uses env var if not provided)"
+    )
+
+    # === validate subcommand ===
+    validate_parser = subparsers.add_parser(
+        "validate",
+        help="Validate SKILL.md structure and quality",
+        description="Comprehensive validation of skill files",
+    )
+    validate_parser.add_argument(
+        "skill_directory", help="Skill directory or SKILL.md path"
+    )
+    validate_parser.add_argument(
+        "--simple", action="store_true", help="Simple output (errors only)"
+    )
+    validate_parser.add_argument(
+        "--strict", action="store_true", help="Treat warnings as errors"
+    )
 
     # === package subcommand ===
     package_parser = subparsers.add_parser(
         "package",
         help="Package skill into .zip file",
-        description="Package skill directory into uploadable .zip"
+        description="Package skill directory into uploadable .zip",
     )
     package_parser.add_argument("skill_directory", help="Skill directory path")
-    package_parser.add_argument("--no-open", action="store_true", help="Don't open output folder")
-    package_parser.add_argument("--upload", action="store_true", help="Auto-upload after packaging")
+    package_parser.add_argument(
+        "--no-open", action="store_true", help="Don't open output folder"
+    )
+    package_parser.add_argument(
+        "--upload", action="store_true", help="Auto-upload after packaging"
+    )
 
     # === upload subcommand ===
     upload_parser = subparsers.add_parser(
         "upload",
         help="Upload skill to Claude",
-        description="Upload .zip file to Claude via Anthropic API"
+        description="Upload .zip file to Claude via Anthropic API",
     )
     upload_parser.add_argument("zip_file", help=".zip file to upload")
     upload_parser.add_argument("--api-key", help="Anthropic API key")
@@ -156,67 +211,60 @@ For more information: https://github.com/yusufkaraaslan/Skill_Seekers
     estimate_parser = subparsers.add_parser(
         "estimate",
         help="Estimate page count before scraping",
-        description="Estimate total pages for documentation scraping"
+        description="Estimate total pages for documentation scraping",
     )
     estimate_parser.add_argument("config", help="Config JSON file")
-    estimate_parser.add_argument("--max-discovery", type=int, help="Max pages to discover")
+    estimate_parser.add_argument(
+        "--max-discovery", type=int, help="Max pages to discover"
+    )
 
     # === install-agent subcommand ===
     install_agent_parser = subparsers.add_parser(
         "install-agent",
         help="Install skill to AI agent directories",
-        description="Copy skill to agent-specific installation directories"
+        description="Copy skill to agent-specific installation directories",
     )
     install_agent_parser.add_argument(
-        "skill_directory",
-        help="Skill directory path (e.g., output/react/)"
+        "skill_directory", help="Skill directory path (e.g., output/react/)"
     )
     install_agent_parser.add_argument(
         "--agent",
         required=True,
-        help="Agent name (claude, cursor, vscode, amp, goose, opencode, all)"
+        help="Agent name (claude, cursor, vscode, amp, goose, opencode, all)",
     )
     install_agent_parser.add_argument(
         "--force",
         action="store_true",
-        help="Overwrite existing installation without asking"
+        help="Overwrite existing installation without asking",
     )
     install_agent_parser.add_argument(
         "--dry-run",
         action="store_true",
-        help="Preview installation without making changes"
+        help="Preview installation without making changes",
     )
 
     # === install subcommand ===
     install_parser = subparsers.add_parser(
         "install",
         help="Complete workflow: fetch → scrape → enhance → package → upload",
-        description="One-command skill installation (AI enhancement MANDATORY)"
+        description="One-command skill installation (AI enhancement MANDATORY)",
     )
     install_parser.add_argument(
         "--config",
         required=True,
-        help="Config name (e.g., 'react') or path (e.g., 'configs/custom.json')"
+        help="Config name (e.g., 'react') or path (e.g., 'configs/custom.json')",
     )
     install_parser.add_argument(
-        "--destination",
-        default="output",
-        help="Output directory (default: output/)"
+        "--destination", default="output", help="Output directory (default: output/)"
     )
     install_parser.add_argument(
-        "--no-upload",
-        action="store_true",
-        help="Skip automatic upload to Claude"
+        "--no-upload", action="store_true", help="Skip automatic upload to Claude"
     )
     install_parser.add_argument(
-        "--unlimited",
-        action="store_true",
-        help="Remove page limits during scraping"
+        "--unlimited", action="store_true", help="Remove page limits during scraping"
     )
     install_parser.add_argument(
-        "--dry-run",
-        action="store_true",
-        help="Preview workflow without executing"
+        "--dry-run", action="store_true", help="Preview workflow without executing"
     )
 
     return parser
@@ -242,6 +290,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     try:
         if args.command == "scrape":
             from skill_seekers.cli.doc_scraper import main as scrape_main
+
             # Convert args namespace to sys.argv format for doc_scraper
             sys.argv = ["doc_scraper.py"]
             if args.config:
@@ -264,10 +313,13 @@ def main(argv: Optional[List[str]] = None) -> int:
                 sys.argv.append("--async")
             if args.workers:
                 sys.argv.extend(["--workers", str(args.workers)])
+            if args.use_reference_units:
+                sys.argv.append("--use-reference-units")
             return scrape_main() or 0
 
         elif args.command == "github":
             from skill_seekers.cli.github_scraper import main as github_main
+
             sys.argv = ["github_scraper.py"]
             if args.config:
                 sys.argv.extend(["--config", args.config])
@@ -287,6 +339,7 @@ def main(argv: Optional[List[str]] = None) -> int:
 
         elif args.command == "pdf":
             from skill_seekers.cli.pdf_scraper import main as pdf_main
+
             sys.argv = ["pdf_scraper.py"]
             if args.config:
                 sys.argv.extend(["--config", args.config])
@@ -302,6 +355,7 @@ def main(argv: Optional[List[str]] = None) -> int:
 
         elif args.command == "unified":
             from skill_seekers.cli.unified_scraper import main as unified_main
+
             sys.argv = ["unified_scraper.py", "--config", args.config]
             if args.merge_mode:
                 sys.argv.extend(["--merge-mode", args.merge_mode])
@@ -310,12 +364,56 @@ def main(argv: Optional[List[str]] = None) -> int:
             return unified_main() or 0
 
         elif args.command == "enhance":
-            from skill_seekers.cli.enhance_skill_local import main as enhance_main
-            sys.argv = ["enhance_skill_local.py", args.skill_directory]
-            return enhance_main() or 0
+            if args.mode == "local":
+                # Local mode: use enhance_skill_local
+                from skill_seekers.cli.enhance_skill_local import (
+                    main as enhance_local_main,
+                )
+
+                sys.argv = ["enhance_skill_local.py", args.skill_directory]
+                return enhance_local_main() or 0
+            else:
+                # API mode: use enhance_skill with adaptors
+                from skill_seekers.cli.enhance_skill import main as enhance_main
+
+                sys.argv = ["enhance_skill.py", args.skill_directory]
+                if args.target:
+                    sys.argv.extend(["--target", args.target])
+                if args.api_key:
+                    sys.argv.extend(["--api-key", args.api_key])
+                return enhance_main() or 0
+
+        elif args.command == "validate":
+            from pathlib import Path
+
+            from skill_seekers.cli.validator import validate
+
+            skill_path = Path(args.skill_directory)
+            report = validate(skill_path)
+
+            if args.simple:
+                # Simple output: only errors
+                if report.critical_issues:
+                    for error in report.critical_issues:
+                        print(f"✗ {error}", file=sys.stderr)
+                    return 1
+                else:
+                    print("✓ Validation passed")
+                    return 0
+            else:
+                # Full report
+                print(report)
+
+                if args.strict:
+                    # Treat warnings as errors in strict mode
+                    return 0 if report.status == "PASS" else 1
+                else:
+                    # Only fail on critical issues
+                    return 0 if report.status != "FAIL" else 1
 
         elif args.command == "package":
             from skill_seekers.cli.package_skill import main as package_main
+
             sys.argv = ["package_skill.py", args.skill_directory]
             if args.no_open:
                 sys.argv.append("--no-open")
@@ -325,6 +423,7 @@ def main(argv: Optional[List[str]] = None) -> int:
 
         elif args.command == "upload":
             from skill_seekers.cli.upload_skill import main as upload_main
+
             sys.argv = ["upload_skill.py", args.zip_file]
             if args.api_key:
                 sys.argv.extend(["--api-key", args.api_key])
@@ -332,6 +431,7 @@ def main(argv: Optional[List[str]] = None) -> int:
 
         elif args.command == "estimate":
             from skill_seekers.cli.estimate_pages import main as estimate_main
+
             sys.argv = ["estimate_pages.py", args.config]
             if args.max_discovery:
                 sys.argv.extend(["--max-discovery", str(args.max_discovery)])
@@ -339,6 +439,7 @@ def main(argv: Optional[List[str]] = None) -> int:
 
         elif args.command == "install-agent":
             from skill_seekers.cli.install_agent import main as install_agent_main
+
             sys.argv = ["install_agent.py", args.skill_directory, "--agent", args.agent]
             if args.force:
                 sys.argv.append("--force")
@@ -348,6 +449,10 @@ def main(argv: Optional[List[str]] = None) -> int:
 
         elif args.command == "install":
             from skill_seekers.cli.install_skill import main as install_main
+
+        elif args.command == "install":
+            from skill_seekers.cli.install_skill import main as install_main
+
             sys.argv = ["install_skill.py"]
             if args.config:
                 sys.argv.extend(["--config", args.config])

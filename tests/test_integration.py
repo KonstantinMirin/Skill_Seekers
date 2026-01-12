@@ -575,16 +575,17 @@ app.use('*', cors())
             scraper = DocumentationScraper(config, dry_run=False)
             result = scraper._try_llms_txt()
 
-            # Verify all 3 files created
-            refs_dir = Path(f"output/{config['name']}/references")
+            # Verify all 3 files created in llms-source/
+            data_dir = Path(f"output/{config['name']}_data")
+            llms_source_dir = data_dir / 'llms-source'
 
-            self.assertTrue(refs_dir.exists(), "references directory should exist")
-            self.assertTrue((refs_dir / 'llms-full.md').exists(), "llms-full.md should exist")
-            self.assertTrue((refs_dir / 'llms.md').exists(), "llms.md should exist")
-            self.assertTrue((refs_dir / 'llms-small.md').exists(), "llms-small.md should exist")
+            self.assertTrue(llms_source_dir.exists(), "llms-source directory should exist")
+            self.assertTrue((llms_source_dir / 'llms-full.md').exists(), "llms-full.md should exist")
+            self.assertTrue((llms_source_dir / 'llms.md').exists(), "llms.md should exist")
+            self.assertTrue((llms_source_dir / 'llms-small.md').exists(), "llms-small.md should exist")
 
             # Verify content not truncated
-            full_content = (refs_dir / 'llms-full.md').read_text()
+            full_content = (llms_source_dir / 'llms-full.md').read_text()
             self.assertEqual(len(full_content), len(sample_full))
 
         # Clean up

@@ -58,3 +58,31 @@ Sites known to provide llms.txt:
 ## Fallback Behavior
 
 If llms.txt download or parsing fails, automatically falls back to HTML scraping with no user intervention required.
+
+## File Storage
+
+Downloaded llms.txt files are saved to `{name}_data/llms-source/` to preserve progressive disclosure for AI agents:
+
+```
+output/
+├── hono_data/
+│   ├── pages/           # Parsed JSON pages
+│   ├── llms-source/     # Source llms.txt files (NEW)
+│   │   ├── llms.md
+│   │   ├── llms-full.md
+│   │   └── llms-small.md
+│   └── summary.json
+│
+└── hono/
+    ├── SKILL.md
+    └── references/      # ONLY categorized docs
+        ├── index.md
+        ├── getting_started.md
+        └── ...
+```
+
+**Why separate storage?**
+- llms.txt files are source data (like HTML responses)
+- `references/` contains only categorized, processed documentation
+- Preserves progressive disclosure for agentic enhancement
+- Source files still available for debugging and verification

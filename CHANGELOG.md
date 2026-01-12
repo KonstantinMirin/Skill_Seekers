@@ -8,6 +8,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **Reference File Deduplication** - Three-phase system to reduce reference file size by 35-55%
+  - **Phase 1: Exact Deduplication** - Remove exact duplicates, boilerplate, navigation artifacts (10-15% reduction)
+    - Content hashing with normalization
+    - Pattern matching for known boilerplate ("Learn more about...", "This is just a shorthand...")
+    - Navigation artifact removal ("Skip to content", "Table of Contents")
+  - **Phase 2: Semantic Clustering (RAG-Enhanced)** - Group similar content with embeddings (20-25% additional reduction)
+    - BGE-large-en-v1.5 embeddings (1024-dim, highest quality)
+    - ChromaDB for local vector storage (zero latency, no API)
+    - K-means clustering for semantic similarity grouping
+    - Hybrid compression: keep representative + reference note
+  - **Phase 3: LLM-Enhanced Validation (Optional)** - Claude Haiku 4.5 review (5-7% additional reduction)
+    - Prompt caching for 90% cost savings ($0.50-2 per skill)
+    - Human approval workflow with cost transparency
+    - Action suggestions: merge/keep/restructure
+  - CLI: `skill-seekers scrape --config configs/react.json --skip-scrape --deduplicate 1` (or `2`, `3`, `all`)
+  - CLI flag: `--dry-run-dedup` to preview changes without applying
+  - Automatic backups with `.original` extension
+  - 48 comprehensive tests covering all phases
+  - Zero information loss guaranteed (tested)
+  - Optional dependencies: `pip install skill-seekers[rag]` for Phase 2+3
+
 - **C3.1 Design Pattern Detection** - Detect 10 common design patterns in code
   - Detects: Singleton, Factory, Observer, Strategy, Decorator, Builder, Adapter, Command, Template Method, Chain of Responsibility
   - Supports 9 languages: Python, JavaScript, TypeScript, C++, C, C#, Go, Rust, Java (plus Ruby, PHP)
@@ -21,6 +42,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Documentation: `docs/PATTERN_DETECTION.md`
 
 ### Changed
+
+- **llms.txt File Storage Location** - llms.txt source files now saved to `{name}_data/llms-source/` instead of `references/`
+  - **Before**: llms.txt files mixed with categorized docs in `references/`
+  - **After**: llms.txt files stored in `{name}_data/llms-source/` (parallel to `pages/`)
+  - **Benefits**: Preserves progressive disclosure for agentic enhancement, agent only sees categorized docs
+  - **Migration**: Existing skills will continue to work, but new scrapes use new structure
+  - **Details**: See `docs/LLMS_TXT_SUPPORT.md` for complete documentation
 
 ### Fixed
 

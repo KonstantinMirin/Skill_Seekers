@@ -107,6 +107,27 @@ skill-seekers package output/react/ --target markdown
 # Use the markdown files directly in any LLM
 ```
 
+### 🗜️ Reference File Deduplication (**NEW**)
+- ✅ **Three-Phase System** - Reduce reference file size by 35-55% with zero information loss
+- ✅ **Phase 1: Exact Deduplication** - Remove duplicates, boilerplate, navigation (10-15% reduction)
+- ✅ **Phase 2: Semantic Clustering** - RAG-enhanced with BGE-large embeddings (20-25% additional)
+- ✅ **Phase 3: LLM Validation** - Optional Claude Haiku 4.5 review ($0.50-2 per skill)
+- ✅ **Automatic Backups** - Creates `.original` files before modification
+- ✅ **Dry Run Mode** - Preview changes without applying
+- ✅ **Zero Information Loss** - Verified by automated tests
+
+```bash
+# Phase 1 only (safest, no extra dependencies)
+skill-seekers scrape --config configs/tailwind.json --skip-scrape --deduplicate 1
+
+# All phases (requires RAG dependencies)
+pip install skill-seekers[rag]
+skill-seekers scrape --config configs/tailwind.json --skip-scrape --deduplicate all
+
+# Dry run to preview
+skill-seekers scrape --config configs/tailwind.json --skip-scrape --deduplicate 1 --dry-run-dedup
+```
+
 **Installation:**
 ```bash
 # Install with Gemini support
@@ -1551,11 +1572,12 @@ skill-seekers scrape --config configs/myframework.json
 output/
 ├── godot_data/              # Scraped raw data
 │   ├── pages/              # JSON files (one per page)
+│   ├── llms-source/        # Source llms.txt files (if downloaded)
 │   └── summary.json        # Overview
 │
 └── godot/                   # The skill
     ├── SKILL.md            # Enhanced with real examples
-    ├── references/         # Categorized docs
+    ├── references/         # Categorized docs (NO llms.txt files)
     │   ├── index.md
     │   ├── getting_started.md
     │   ├── scripting.md

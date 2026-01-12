@@ -3,7 +3,7 @@
 Multi-LLM Adaptor Registry
 
 Provides factory function to get platform-specific adaptors for skill generation.
-Supports Claude AI, Google Gemini, OpenAI ChatGPT, and generic Markdown export.
+Supports Claude AI, Google Gemini, OpenAI ChatGPT, Agentic (Agent SDK), and generic Markdown export.
 """
 
 from typing import Dict, Type
@@ -31,6 +31,11 @@ try:
 except ImportError:
     MarkdownAdaptor = None
 
+try:
+    from .agentic import AgenticAdaptor
+except ImportError:
+    AgenticAdaptor = None
+
 
 # Registry of available adaptors
 ADAPTORS: Dict[str, Type[SkillAdaptor]] = {}
@@ -44,6 +49,8 @@ if OpenAIAdaptor:
     ADAPTORS['openai'] = OpenAIAdaptor
 if MarkdownAdaptor:
     ADAPTORS['markdown'] = MarkdownAdaptor
+if AgenticAdaptor:
+    ADAPTORS['agentic'] = AgenticAdaptor
 
 
 def get_adaptor(platform: str, config: dict = None) -> SkillAdaptor:
@@ -51,7 +58,7 @@ def get_adaptor(platform: str, config: dict = None) -> SkillAdaptor:
     Factory function to get platform-specific adaptor instance.
 
     Args:
-        platform: Platform identifier ('claude', 'gemini', 'openai', 'markdown')
+        platform: Platform identifier ('claude', 'gemini', 'openai', 'markdown', 'agentic')
         config: Optional platform-specific configuration
 
     Returns:
