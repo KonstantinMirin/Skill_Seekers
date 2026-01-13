@@ -60,3 +60,5 @@ skill-seekers-configs/
 .mcp.json
 settings.json
 USER_GUIDE.md
+
+.env
