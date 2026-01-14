@@ -8,21 +8,24 @@ Usage:
     skill-seekers <command> [options]
 
 Commands:
-    scrape        Scrape documentation website
-    github        Scrape GitHub repository
-    pdf           Extract from PDF file
-    unified       Multi-source scraping (docs + GitHub + PDF)
-    enhance       AI-powered enhancement (local, no API key)
-    validate      Validate SKILL.md structure and quality
-    package       Package skill into .zip file
-    upload        Upload skill to Claude
-    estimate      Estimate page count before scraping
-    install-agent Install skill to AI agent directories
+    scrape               Scrape documentation website
+    github               Scrape GitHub repository
+    pdf                  Extract from PDF file
+    unified              Multi-source scraping (docs + GitHub + PDF)
+    enhance              AI-powered enhancement (local, no API key)
+    enhance-status       Check enhancement status (for background/daemon modes)
+    validate             Validate SKILL.md structure and quality
+    package              Package skill into .zip file
+    upload               Upload skill to Claude
+    estimate             Estimate page count before scraping
+    extract-test-examples Extract usage examples from test files
+    install-agent        Install skill to AI agent directories
 
 Examples:
     skill-seekers scrape --config configs/react.json
     skill-seekers github --repo microsoft/TypeScript
     skill-seekers unified --config configs/react_unified.json
+    skill-seekers extract-test-examples tests/ --language python
     skill-seekers package output/react/
     skill-seekers install-agent output/react/ --agent cursor
 """
@@ -167,6 +170,21 @@ For more information: https://github.com/yusufkaraaslan/Skill_Seekers
     enhance_parser.add_argument(
         "--api-key", help="API key (optional, uses env var if not provided)"
     )
+    enhance_parser.add_argument("--background", action="store_true", help="Run in background")
+    enhance_parser.add_argument("--daemon", action="store_true", help="Run as daemon")
+    enhance_parser.add_argument("--no-force", action="store_true", help="Disable force mode (enable confirmations)")
+    enhance_parser.add_argument("--timeout", type=int, default=600, help="Timeout in seconds")
+
+    # === enhance-status subcommand ===
+    enhance_status_parser = subparsers.add_parser(
+        "enhance-status",
+        help="Check enhancement status (for background/daemon modes)",
+        description="Monitor background enhancement processes"
+    )
+    enhance_status_parser.add_argument("skill_directory", help="Skill directory path")
+    enhance_status_parser.add_argument("--watch", "-w", action="store_true", help="Watch in real-time")
+    enhance_status_parser.add_argument("--json", action="store_true", help="JSON output")
+    enhance_status_parser.add_argument("--interval", type=int, default=2, help="Watch interval in seconds")
 
     # === validate subcommand ===
     validate_parser = subparsers.add_parser(
@@ -216,6 +234,48 @@ For more information: https://github.com/yusufkaraaslan/Skill_Seekers
     estimate_parser.add_argument("config", help="Config JSON file")
     estimate_parser.add_argument(
         "--max-discovery", type=int, help="Max pages to discover"
+    )
+
+    # === extract-test-examples subcommand ===
+    test_examples_parser = subparsers.add_parser(
+        "extract-test-examples",
+        help="Extract usage examples from test files",
+        description="Analyze test files to extract real API usage patterns"
+    )
+    test_examples_parser.add_argument(
+        "directory",
+        nargs="?",
+        help="Directory containing test files"
+    )
+    test_examples_parser.add_argument(
+        "--file",
+        help="Single test file to analyze"
+    )
+    test_examples_parser.add_argument(
+        "--language",
+        help="Filter by programming language (python, javascript, etc.)"
+    )
+    test_examples_parser.add_argument(
+        "--min-confidence",
+        type=float,
+        default=0.5,
+        help="Minimum confidence threshold (0.0-1.0, default: 0.5)"
+    )
+    test_examples_parser.add_argument(
+        "--max-per-file",
+        type=int,
+        default=10,
+        help="Maximum examples per file (default: 10)"
+    )
+    test_examples_parser.add_argument(
+        "--json",
+        action="store_true",
+        help="Output JSON format"
+    )
+    test_examples_parser.add_argument(
+        "--markdown",
+        action="store_true",
+        help="Output Markdown format"
     )
 
     # === install-agent subcommand ===
@@ -371,6 +431,14 @@ def main(argv: Optional[List[str]] = None) -> int:
                 )
 
                 sys.argv = ["enhance_skill_local.py", args.skill_directory]
+                if args.background:
+                    sys.argv.append("--background")
+                if args.daemon:
+                    sys.argv.append("--daemon")
+                if args.no_force:
+                    sys.argv.append("--no-force")
+                if args.timeout:
+                    sys.argv.extend(["--timeout", str(args.timeout)])
                 return enhance_local_main() or 0
             else:
                 # API mode: use enhance_skill with adaptors
@@ -382,6 +450,17 @@ def main(argv: Optional[List[str]] = None) -> int:
                 if args.api_key:
                     sys.argv.extend(["--api-key", args.api_key])
                 return enhance_main() or 0
+
+        elif args.command == "enhance-status":
+            from skill_seekers.cli.enhance_status import main as enhance_status_main
+            sys.argv = ["enhance_status.py", args.skill_directory]
+            if args.watch:
+                sys.argv.append("--watch")
+            if args.json:
+                sys.argv.append("--json")
+            if args.interval:
+                sys.argv.extend(["--interval", str(args.interval)])
+            return enhance_status_main() or 0
 
         elif args.command == "validate":
             from pathlib import Path
@@ -436,6 +515,25 @@ def main(argv: Optional[List[str]] = None) -> int:
             if args.max_discovery:
                 sys.argv.extend(["--max-discovery", str(args.max_discovery)])
             return estimate_main() or 0
+
+        elif args.command == "extract-test-examples":
+            from skill_seekers.cli.test_example_extractor import main as test_examples_main
+            sys.argv = ["test_example_extractor.py"]
+            if args.directory:
+                sys.argv.append(args.directory)
+            if args.file:
+                sys.argv.extend(["--file", args.file])
+            if args.language:
+                sys.argv.extend(["--language", args.language])
+            if args.min_confidence:
+                sys.argv.extend(["--min-confidence", str(args.min_confidence)])
+            if args.max_per_file:
+                sys.argv.extend(["--max-per-file", str(args.max_per_file)])
+            if args.json:
+                sys.argv.append("--json")
+            if args.markdown:
+                sys.argv.append("--markdown")
+            return test_examples_main() or 0
 
         elif args.command == "install-agent":
             from skill_seekers.cli.install_agent import main as install_agent_main

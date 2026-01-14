@@ -38,6 +38,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from skill_seekers.cli.code_analyzer import CodeAnalyzer
 from skill_seekers.cli.api_reference_builder import APIReferenceBuilder
 from skill_seekers.cli.dependency_analyzer import DependencyAnalyzer
+from skill_seekers.cli.config_extractor import ConfigExtractor
 
 # Try to import pathspec for .gitignore support
 try:
@@ -207,10 +208,15 @@ def analyze_codebase(
     depth: str = 'deep',
     languages: Optional[List[str]] = None,
     file_patterns: Optional[List[str]] = None,
-    build_api_reference: bool = False,
+    build_api_reference: bool = True,
     extract_comments: bool = True,
-    build_dependency_graph: bool = False,
-    detect_patterns: bool = False
+    build_dependency_graph: bool = True,
+    detect_patterns: bool = True,
+    extract_test_examples: bool = True,
+    build_how_to_guides: bool = True,
+    extract_config_patterns: bool = True,
+    enhance_with_ai: bool = True,
+    ai_mode: str = "auto"
 ) -> Dict[str, Any]:
     """
     Analyze local codebase and extract code knowledge.
@@ -225,10 +231,18 @@ def analyze_codebase(
         extract_comments: Extract inline comments
         build_dependency_graph: Generate dependency graph and detect circular dependencies
         detect_patterns: Detect design patterns (Singleton, Factory, Observer, etc.)
+        extract_test_examples: Extract usage examples from test files
+        build_how_to_guides: Build how-to guides from workflow examples (C3.3)
+        extract_config_patterns: Extract configuration patterns from config files (C3.4)
+        enhance_with_ai: Enhance patterns and examples with AI analysis (C3.6)
+        ai_mode: AI enhancement mode for how-to guides (auto, api, local, none)
 
     Returns:
         Analysis results dictionary
     """
+    # Resolve directory to absolute path to avoid relative_to() errors
+    directory = Path(directory).resolve()
+
     logger.info(f"Analyzing codebase: {directory}")
     logger.info(f"Depth: {depth}")
 
@@ -377,7 +391,7 @@ def analyze_codebase(
         logger.info("Detecting design patterns...")
         from skill_seekers.cli.pattern_recognizer import PatternRecognizer
 
-        pattern_recognizer = PatternRecognizer(depth=depth)
+        pattern_recognizer = PatternRecognizer(depth=depth, enhance_with_ai=enhance_with_ai)
         pattern_results = []
 
         for file_path in files:
@@ -411,7 +425,595 @@ def analyze_codebase(
         else:
             logger.info("No design patterns detected")
 
+    # Extract test examples if requested (C3.2)
+    if extract_test_examples:
+        logger.info("Extracting usage examples from test files...")
+        from skill_seekers.cli.test_example_extractor import TestExampleExtractor
+
+        # Create extractor
+        test_extractor = TestExampleExtractor(
+            min_confidence=0.5,
+            max_per_file=10,
+            languages=languages,
+            enhance_with_ai=enhance_with_ai
+        )
+
+        # Extract examples from directory
+        try:
+            example_report = test_extractor.extract_from_directory(
+                directory,
+                recursive=True
+            )
+
+            if example_report.total_examples > 0:
+                # Save results
+                examples_output = output_dir / 'test_examples'
+                examples_output.mkdir(parents=True, exist_ok=True)
+
+                # Save as JSON
+                examples_json = examples_output / 'test_examples.json'
+                with open(examples_json, 'w', encoding='utf-8') as f:
+                    json.dump(example_report.to_dict(), f, indent=2)
+
+                # Save as Markdown
+                examples_md = examples_output / 'test_examples.md'
+                examples_md.write_text(example_report.to_markdown(), encoding='utf-8')
+
+                logger.info(f"✅ Extracted {example_report.total_examples} test examples "
+                           f"({example_report.high_value_count} high-value)")
+                logger.info(f"📁 Saved to: {examples_output}")
+            else:
+                logger.info("No test examples extracted")
+
+        except Exception as e:
+            logger.warning(f"Test example extraction failed: {e}")
+            example_report = None
+
+    # Build how-to guides from workflow examples (C3.3)
+    if build_how_to_guides and extract_test_examples:
+        logger.info("Building how-to guides from workflow examples...")
+        try:
+            from skill_seekers.cli.how_to_guide_builder import HowToGuideBuilder
+
+            # Create guide builder
+            guide_builder = HowToGuideBuilder(enhance_with_ai=enhance_with_ai)
+
+            # Build guides from workflow examples
+            tutorials_dir = output_dir / 'tutorials'
+
+            # Get workflow examples from the example_report if available
+            if 'example_report' in locals() and example_report and example_report.total_examples > 0:
+                # Convert example_report to list of dicts for processing
+                examples_list = example_report.to_dict().get('examples', [])
+
+                guide_collection = guide_builder.build_guides_from_examples(
+                    examples_list,
+                    grouping_strategy='ai-tutorial-group',
+                    output_dir=tutorials_dir,
+                    enhance_with_ai=enhance_with_ai,
+                    ai_mode=ai_mode
+                )
+
+                if guide_collection and guide_collection.total_guides > 0:
+                    # Save collection summary
+                    collection_json = tutorials_dir / 'guide_collection.json'
+                    with open(collection_json, 'w', encoding='utf-8') as f:
+                        json.dump(guide_collection.to_dict(), f, indent=2)
+
+                    logger.info(f"✅ Built {guide_collection.total_guides} how-to guides")
+                    logger.info(f"📁 Saved to: {tutorials_dir}")
+                else:
+                    logger.info("No how-to guides generated (insufficient workflow examples)")
+            else:
+                logger.info("No workflow examples available for guide generation")
+
+        except Exception as e:
+            logger.warning(f"How-to guide building failed: {e}")
+
+    # Extract configuration patterns (C3.4)
+    if extract_config_patterns:
+        logger.info("Extracting configuration patterns...")
+        try:
+            config_extractor = ConfigExtractor()
+
+            # Extract config patterns from directory
+            extraction_result = config_extractor.extract_from_directory(directory)
+
+            if extraction_result.config_files:
+                # Convert to dict for enhancement
+                result_dict = config_extractor.to_dict(extraction_result)
+
+                # AI Enhancement (if enabled)
+                if enhance_with_ai and ai_mode != 'none':
+                    try:
+                        from skill_seekers.cli.config_enhancer import ConfigEnhancer
+                        logger.info(f"🤖 Enhancing config analysis with AI (mode: {ai_mode})...")
+                        enhancer = ConfigEnhancer(mode=ai_mode)
+                        result_dict = enhancer.enhance_config_result(result_dict)
+                        logger.info("✅ AI enhancement complete")
+                    except Exception as e:
+                        logger.warning(f"⚠️  Config AI enhancement failed: {e}")
+
+                # Save results
+                config_output = output_dir / 'config_patterns'
+                config_output.mkdir(parents=True, exist_ok=True)
+
+                # Save as JSON
+                config_json = config_output / 'config_patterns.json'
+                with open(config_json, 'w', encoding='utf-8') as f:
+                    json.dump(result_dict, f, indent=2)
+
+                # Save as Markdown (basic - AI enhancements in JSON only for now)
+                config_md = config_output / 'config_patterns.md'
+                config_md.write_text(extraction_result.to_markdown(), encoding='utf-8')
+
+                # Count total settings across all files
+                total_settings = sum(len(cf.settings) for cf in extraction_result.config_files)
+                total_patterns = sum(len(cf.patterns) for cf in extraction_result.config_files)
+
+                logger.info(f"✅ Extracted {len(extraction_result.config_files)} config files "
+                           f"with {total_settings} settings and {total_patterns} detected patterns")
+
+                if 'ai_enhancements' in result_dict:
+                    insights = result_dict['ai_enhancements'].get('overall_insights', {})
+                    if insights.get('security_issues_found'):
+                        logger.info(f"🔐 Security issues found: {insights['security_issues_found']}")
+
+                logger.info(f"📁 Saved to: {config_output}")
+            else:
+                logger.info("No configuration files found")
+
+        except Exception as e:
+            logger.warning(f"Config pattern extraction failed: {e}")
+
+    # Detect architectural patterns (C3.7)
+    # Always run this - it provides high-level overview
+    logger.info("Analyzing architectural patterns...")
+    from skill_seekers.cli.architectural_pattern_detector import ArchitecturalPatternDetector
+
+    arch_detector = ArchitecturalPatternDetector(enhance_with_ai=enhance_with_ai)
+    arch_report = arch_detector.analyze(directory, results['files'])
+
+    if arch_report.patterns:
+        arch_output = output_dir / 'architecture'
+        arch_output.mkdir(parents=True, exist_ok=True)
+
+        # Save as JSON
+        arch_json = arch_output / 'architectural_patterns.json'
+        with open(arch_json, 'w', encoding='utf-8') as f:
+            json.dump(arch_report.to_dict(), f, indent=2)
+
+        logger.info(f"🏗️  Detected {len(arch_report.patterns)} architectural patterns")
+        for pattern in arch_report.patterns:
+            logger.info(f"   - {pattern.pattern_name} (confidence: {pattern.confidence:.2f})")
+        logger.info(f"📁 Saved to: {arch_json}")
+    else:
+        logger.info("No clear architectural patterns detected")
+
+    # Generate SKILL.md and references/ directory
+    logger.info("Generating SKILL.md and references...")
+    _generate_skill_md(
+        output_dir=output_dir,
+        directory=directory,
+        results=results,
+        depth=depth,
+        build_api_reference=build_api_reference,
+        build_dependency_graph=build_dependency_graph,
+        detect_patterns=detect_patterns,
+        extract_test_examples=extract_test_examples,
+        extract_config_patterns=extract_config_patterns
+    )
+
     return results
+
+
+def _generate_skill_md(
+    output_dir: Path,
+    directory: Path,
+    results: Dict[str, Any],
+    depth: str,
+    build_api_reference: bool,
+    build_dependency_graph: bool,
+    detect_patterns: bool,
+    extract_test_examples: bool,
+    extract_config_patterns: bool
+):
+    """
+    Generate rich SKILL.md from codebase analysis results.
+
+    Creates a 300+ line skill file with:
+    - Front matter (name, description)
+    - Repository info (path, languages, file count)
+    - When to Use section
+    - Quick Reference (patterns, languages, stats)
+    - Code Examples (from test files)
+    - API Reference (from code analysis)
+    - Architecture Overview
+    - Configuration Patterns
+    - Available References
+    """
+    repo_name = directory.name
+
+    # Generate skill name (lowercase, hyphens only, max 64 chars)
+    skill_name = repo_name.lower().replace('_', '-').replace(' ', '-')[:64]
+
+    # Generate description
+    description = f"Local codebase analysis for {repo_name}"
+
+    # Count files by language
+    language_stats = _get_language_stats(results.get('files', []))
+    total_files = len(results.get('files', []))
+
+    # Start building content
+    skill_content = f"""---
+name: {skill_name}
+description: {description}
+---
+
+# {repo_name} Codebase
+
+## Description
+
+Local codebase analysis and documentation generated from code analysis.
+
+**Path:** `{directory}`
+**Files Analyzed:** {total_files}
+**Languages:** {', '.join(language_stats.keys())}
+**Analysis Depth:** {depth}
+
+## When to Use This Skill
+
+Use this skill when you need to:
+- Understand the codebase architecture and design patterns
+- Find implementation examples and usage patterns
+- Review API documentation extracted from code
+- Check configuration patterns and best practices
+- Explore test examples and real-world usage
+- Navigate the codebase structure efficiently
+
+## ⚡ Quick Reference
+
+### Codebase Statistics
+
+"""
+
+    # Language breakdown
+    skill_content += "**Languages:**\n"
+    for lang, count in sorted(language_stats.items(), key=lambda x: x[1], reverse=True):
+        percentage = (count / total_files * 100) if total_files > 0 else 0
+        skill_content += f"- **{lang}**: {count} files ({percentage:.1f}%)\n"
+    skill_content += "\n"
+
+    # Analysis features performed
+    skill_content += "**Analysis Performed:**\n"
+    if build_api_reference:
+        skill_content += "- ✅ API Reference (C2.5)\n"
+    if build_dependency_graph:
+        skill_content += "- ✅ Dependency Graph (C2.6)\n"
+    if detect_patterns:
+        skill_content += "- ✅ Design Patterns (C3.1)\n"
+    if extract_test_examples:
+        skill_content += "- ✅ Test Examples (C3.2)\n"
+    if extract_config_patterns:
+        skill_content += "- ✅ Configuration Patterns (C3.4)\n"
+    skill_content += "- ✅ Architectural Analysis (C3.7)\n\n"
+
+    # Add design patterns if available
+    if detect_patterns:
+        patterns_content = _format_patterns_section(output_dir)
+        if patterns_content:
+            skill_content += patterns_content
+
+    # Add code examples if available
+    if extract_test_examples:
+        examples_content = _format_examples_section(output_dir)
+        if examples_content:
+            skill_content += examples_content
+
+    # Add API reference if available
+    if build_api_reference:
+        api_content = _format_api_section(output_dir)
+        if api_content:
+            skill_content += api_content
+
+    # Add architecture if available
+    arch_content = _format_architecture_section(output_dir)
+    if arch_content:
+        skill_content += arch_content
+
+    # Add configuration patterns if available
+    if extract_config_patterns:
+        config_content = _format_config_section(output_dir)
+        if config_content:
+            skill_content += config_content
+
+    # Available references
+    skill_content += "## 📚 Available References\n\n"
+    skill_content += "This skill includes detailed reference documentation:\n\n"
+
+    refs_added = False
+    if build_api_reference and (output_dir / 'api_reference').exists():
+        skill_content += "- **API Reference**: `references/api_reference/` - Complete API documentation\n"
+        refs_added = True
+    if build_dependency_graph and (output_dir / 'dependencies').exists():
+        skill_content += "- **Dependencies**: `references/dependencies/` - Dependency graph and analysis\n"
+        refs_added = True
+    if detect_patterns and (output_dir / 'patterns').exists():
+        skill_content += "- **Patterns**: `references/patterns/` - Detected design patterns\n"
+        refs_added = True
+    if extract_test_examples and (output_dir / 'test_examples').exists():
+        skill_content += "- **Examples**: `references/test_examples/` - Usage examples from tests\n"
+        refs_added = True
+    if extract_config_patterns and (output_dir / 'config_patterns').exists():
+        skill_content += "- **Configuration**: `references/config_patterns/` - Configuration patterns\n"
+        refs_added = True
+    if (output_dir / 'architecture').exists():
+        skill_content += "- **Architecture**: `references/architecture/` - Architectural patterns\n"
+        refs_added = True
+
+    if not refs_added:
+        skill_content += "No additional references generated (analysis features disabled).\n"
+
+    skill_content += "\n"
+
+    # Footer
+    skill_content += "---\n\n"
+    skill_content += "**Generated by Skill Seeker** | Codebase Analyzer with C3.x Analysis\n"
+
+    # Write SKILL.md
+    skill_path = output_dir / "SKILL.md"
+    skill_path.write_text(skill_content, encoding='utf-8')
+
+    line_count = len(skill_content.split('\n'))
+    logger.info(f"✅ Generated SKILL.md: {skill_path} ({line_count} lines)")
+
+    # Generate references/ directory structure
+    _generate_references(output_dir)
+
+
+def _get_language_stats(files: List[Dict]) -> Dict[str, int]:
+    """Count files by language from analysis results."""
+    stats = {}
+    for file_data in files:
+        # files is a list of dicts with 'language' key
+        lang = file_data.get('language', 'Unknown')
+        if lang != 'Unknown':
+            stats[lang] = stats.get(lang, 0) + 1
+    return stats
+
+
+def _format_patterns_section(output_dir: Path) -> str:
+    """Format design patterns section from patterns/detected_patterns.json."""
+    patterns_file = output_dir / 'patterns' / 'detected_patterns.json'
+    if not patterns_file.exists():
+        return ""
+
+    try:
+        with open(patterns_file, 'r', encoding='utf-8') as f:
+            patterns_data = json.load(f)
+    except Exception:
+        return ""
+
+    if not patterns_data:
+        return ""
+
+    # Count patterns by type (deduplicate by class, keep highest confidence)
+    pattern_counts = {}
+    by_class = {}
+
+    for pattern_file in patterns_data:
+        for pattern in pattern_file.get('patterns', []):
+            ptype = pattern.get('pattern_type', 'Unknown')
+            cls = pattern.get('class_name', '')
+            confidence = pattern.get('confidence', 0)
+
+            # Skip low confidence
+            if confidence < 0.7:
+                continue
+
+            # Deduplicate by class
+            key = f"{cls}:{ptype}"
+            if key not in by_class or by_class[key]['confidence'] < confidence:
+                by_class[key] = pattern
+
+            # Count by type
+            pattern_counts[ptype] = pattern_counts.get(ptype, 0) + 1
+
+    if not pattern_counts:
+        return ""
+
+    content = "### 🎨 Design Patterns Detected\n\n"
+    content += "*From C3.1 codebase analysis (confidence > 0.7)*\n\n"
+
+    # Top 5 pattern types
+    for ptype, count in sorted(pattern_counts.items(), key=lambda x: x[1], reverse=True)[:5]:
+        content += f"- **{ptype}**: {count} instances\n"
+
+    content += f"\n*Total: {len(by_class)} high-confidence patterns*\n\n"
+    content += "*See `references/patterns/` for complete pattern analysis*\n\n"
+    return content
+
+
+def _format_examples_section(output_dir: Path) -> str:
+    """Format code examples section from test_examples/test_examples.json."""
+    examples_file = output_dir / 'test_examples' / 'test_examples.json'
+    if not examples_file.exists():
+        return ""
+
+    try:
+        with open(examples_file, 'r', encoding='utf-8') as f:
+            examples_data = json.load(f)
+    except Exception:
+        return ""
+
+    examples = examples_data.get('examples', [])
+    if not examples:
+        return ""
+
+    # Filter high-value examples (complexity > 0.7)
+    high_value = [ex for ex in examples if ex.get('complexity_score', 0) > 0.7]
+
+    if not high_value:
+        # If no high complexity, take any examples
+        high_value = examples[:10]
+
+    if not high_value:
+        return ""
+
+    content = "## 📝 Code Examples\n\n"
+    content += "*High-quality examples extracted from test files (C3.2)*\n\n"
+
+    # Top 10 examples
+    for ex in sorted(high_value, key=lambda x: x.get('complexity_score', 0), reverse=True)[:10]:
+        desc = ex.get('description', 'Example')
+        lang = ex.get('language', 'python').lower()
+        code = ex.get('code', '')
+        complexity = ex.get('complexity_score', 0)
+
+        content += f"**{desc}** (complexity: {complexity:.2f})\n\n"
+        content += f"```{lang}\n{code}\n```\n\n"
+
+    content += "*See `references/test_examples/` for all extracted examples*\n\n"
+    return content
+
+
+def _format_api_section(output_dir: Path) -> str:
+    """Format API reference section."""
+    api_dir = output_dir / 'api_reference'
+    if not api_dir.exists():
+        return ""
+
+    api_md = api_dir / 'api_reference.md'
+    if not api_md.exists():
+        return ""
+
+    try:
+        api_content = api_md.read_text(encoding='utf-8')
+    except Exception:
+        return ""
+
+    # Extract first section (up to 500 chars)
+    preview = api_content[:500]
+    if len(api_content) > 500:
+        preview += "..."
+
+    content = "## 🔧 API Reference\n\n"
+    content += "*Extracted from codebase analysis (C2.5)*\n\n"
+    content += preview + "\n\n"
+    content += "*See `references/api_reference/` for complete API documentation*\n\n"
+    return content
+
+
+def _format_architecture_section(output_dir: Path) -> str:
+    """Format architecture section from architecture/architectural_patterns.json."""
+    arch_file = output_dir / 'architecture' / 'architectural_patterns.json'
+    if not arch_file.exists():
+        return ""
+
+    try:
+        with open(arch_file, 'r', encoding='utf-8') as f:
+            arch_data = json.load(f)
+    except Exception:
+        return ""
+
+    patterns = arch_data.get('patterns', [])
+    if not patterns:
+        return ""
+
+    content = "## 🏗️ Architecture Overview\n\n"
+    content += "*From C3.7 architectural analysis*\n\n"
+
+    content += "**Detected Architectural Patterns:**\n\n"
+    for pattern in patterns[:5]:
+        name = pattern.get('pattern_name', 'Unknown')
+        confidence = pattern.get('confidence', 0)
+        indicators = pattern.get('indicators', [])
+
+        content += f"- **{name}** (confidence: {confidence:.2f})\n"
+        if indicators:
+            content += f"  - Indicators: {', '.join(indicators[:3])}\n"
+
+    content += f"\n*Total: {len(patterns)} architectural patterns detected*\n\n"
+    content += "*See `references/architecture/` for complete architectural analysis*\n\n"
+    return content
+
+
+def _format_config_section(output_dir: Path) -> str:
+    """Format configuration patterns section."""
+    config_file = output_dir / 'config_patterns' / 'config_patterns.json'
+    if not config_file.exists():
+        return ""
+
+    try:
+        with open(config_file, 'r', encoding='utf-8') as f:
+            config_data = json.load(f)
+    except Exception:
+        return ""
+
+    config_files = config_data.get('config_files', [])
+    if not config_files:
+        return ""
+
+    total_settings = sum(len(cf.get('settings', [])) for cf in config_files)
+    total_patterns = sum(len(cf.get('patterns', [])) for cf in config_files)
+
+    content = "## ⚙️ Configuration Patterns\n\n"
+    content += "*From C3.4 configuration analysis*\n\n"
+    content += f"**Configuration Files Analyzed:** {len(config_files)}\n"
+    content += f"**Total Settings:** {total_settings}\n"
+    content += f"**Patterns Detected:** {total_patterns}\n\n"
+
+    # List config file types found
+    file_types = {}
+    for cf in config_files:
+        ctype = cf.get('config_type', 'unknown')
+        file_types[ctype] = file_types.get(ctype, 0) + 1
+
+    if file_types:
+        content += "**Configuration Types:**\n"
+        for ctype, count in sorted(file_types.items(), key=lambda x: x[1], reverse=True):
+            content += f"- {ctype}: {count} files\n"
+        content += "\n"
+
+    content += "*See `references/config_patterns/` for detailed configuration analysis*\n\n"
+    return content
+
+
+def _generate_references(output_dir: Path):
+    """
+    Generate references/ directory structure by symlinking analysis output.
+
+    Creates a clean references/ directory that links to all analysis outputs.
+    """
+    references_dir = output_dir / 'references'
+    references_dir.mkdir(exist_ok=True)
+
+    # Map analysis directories to reference names
+    mappings = {
+        'api_reference': 'api_reference',
+        'dependencies': 'dependencies',
+        'patterns': 'patterns',
+        'test_examples': 'test_examples',
+        'tutorials': 'tutorials',
+        'config_patterns': 'config_patterns',
+        'architecture': 'architecture'
+    }
+
+    for source, target in mappings.items():
+        source_dir = output_dir / source
+        target_dir = references_dir / target
+
+        if source_dir.exists() and source_dir.is_dir():
+            # Copy directory to references/ (not symlink, for portability)
+            if target_dir.exists():
+                import shutil
+                shutil.rmtree(target_dir)
+
+            import shutil
+            shutil.copytree(source_dir, target_dir)
+            logger.debug(f"Copied {source} → references/{target}")
+
+    logger.info(f"✅ Generated references directory: {references_dir}")
 
 
 def main():
@@ -433,11 +1035,14 @@ Examples:
   # Use file patterns
   codebase-scraper --directory . --file-patterns "*.py,src/**/*.js"
 
-  # Full analysis with all features
-  codebase-scraper --directory . --depth deep --build-api-reference --build-dependency-graph
+  # Full analysis with all features (default)
+  codebase-scraper --directory . --depth deep
 
-  # Surface analysis (fast, no details)
-  codebase-scraper --directory . --depth surface
+  # Surface analysis (fast, skip all analysis features)
+  codebase-scraper --directory . --depth surface --skip-api-reference --skip-dependency-graph --skip-patterns --skip-test-examples
+
+  # Skip specific features
+  codebase-scraper --directory . --skip-patterns --skip-test-examples
 """
     )
 
@@ -466,19 +1071,46 @@ Examples:
         help='Comma-separated file patterns (e.g., *.py,src/**/*.js)'
     )
     parser.add_argument(
-        '--build-api-reference',
+        '--skip-api-reference',
         action='store_true',
-        help='Generate API reference markdown documentation'
+        default=False,
+        help='Skip API reference markdown documentation generation (default: enabled)'
     )
     parser.add_argument(
-        '--build-dependency-graph',
+        '--skip-dependency-graph',
         action='store_true',
-        help='Generate dependency graph and detect circular dependencies'
+        default=False,
+        help='Skip dependency graph and circular dependency detection (default: enabled)'
     )
     parser.add_argument(
-        '--detect-patterns',
+        '--skip-patterns',
         action='store_true',
-        help='Detect design patterns in code (Singleton, Factory, Observer, etc.)'
+        default=False,
+        help='Skip design pattern detection (Singleton, Factory, Observer, etc.) (default: enabled)'
+    )
+    parser.add_argument(
+        '--skip-test-examples',
+        action='store_true',
+        default=False,
+        help='Skip test example extraction (instantiation, method calls, configs, etc.) (default: enabled)'
+    )
+    parser.add_argument(
+        '--skip-how-to-guides',
+        action='store_true',
+        default=False,
+        help='Skip how-to guide generation from workflow examples (default: enabled)'
+    )
+    parser.add_argument(
+        '--skip-config-patterns',
+        action='store_true',
+        default=False,
+        help='Skip configuration pattern extraction from config files (JSON, YAML, TOML, ENV, etc.) (default: enabled)'
+    )
+    parser.add_argument(
+        '--ai-mode',
+        choices=['auto', 'api', 'local', 'none'],
+        default='auto',
+        help='AI enhancement mode for how-to guides: auto (detect best), api (Claude API), local (Claude Code CLI), none (disable) (default: auto)'
     )
     parser.add_argument(
         '--no-comments',
@@ -490,6 +1122,22 @@ Examples:
         action='store_true',
         help='Enable verbose logging'
     )
+
+    # Check for deprecated flags
+    deprecated_flags = {
+        '--build-api-reference': '--skip-api-reference',
+        '--build-dependency-graph': '--skip-dependency-graph',
+        '--detect-patterns': '--skip-patterns',
+        '--extract-test-examples': '--skip-test-examples',
+        '--build-how-to-guides': '--skip-how-to-guides',
+        '--extract-config-patterns': '--skip-config-patterns'
+    }
+
+    for old_flag, new_flag in deprecated_flags.items():
+        if old_flag in sys.argv:
+            logger.warning(f"⚠️  DEPRECATED: {old_flag} is deprecated. "
+                          f"All features are now enabled by default. "
+                          f"Use {new_flag} to disable this feature.")
 
     args = parser.parse_args()
 
@@ -525,10 +1173,15 @@ Examples:
             depth=args.depth,
             languages=languages,
             file_patterns=file_patterns,
-            build_api_reference=args.build_api_reference,
+            build_api_reference=not args.skip_api_reference,
             extract_comments=not args.no_comments,
-            build_dependency_graph=args.build_dependency_graph,
-            detect_patterns=args.detect_patterns
+            build_dependency_graph=not args.skip_dependency_graph,
+            detect_patterns=not args.skip_patterns,
+            extract_test_examples=not args.skip_test_examples,
+            build_how_to_guides=not args.skip_how_to_guides,
+            extract_config_patterns=not args.skip_config_patterns,
+            enhance_with_ai=True,  # Auto-disables if no API key present
+            ai_mode=args.ai_mode  # NEW: AI enhancement mode for how-to guides
         )
 
         # Print summary
