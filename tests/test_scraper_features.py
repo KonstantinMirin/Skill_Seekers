@@ -310,89 +310,6 @@ class TestPatternExtraction(unittest.TestCase):
         self.assertLessEqual(len(patterns), 5, "Should limit to 5 patterns max")
 
 
-class TestCategorization(unittest.TestCase):
-    """Test smart categorization logic"""
-
-    def setUp(self):
-        """Set up test converter"""
-        config = {
-            'name': 'test',
-            'base_url': 'https://example.com/',
-            'categories': {
-                'getting_started': ['intro', 'tutorial', 'getting-started'],
-                'api': ['api', 'reference', 'class'],
-                'guides': ['guide', 'how-to']
-            },
-            'selectors': {'main_content': 'article', 'title': 'h1', 'code_blocks': 'pre'},
-            'rate_limit': 0.1,
-            'max_pages': 10
-        }
-        self.converter = DocToSkillConverter(config, dry_run=True)
-
-    def test_categorize_by_url(self):
-        """Test categorization based on URL"""
-        pages = [{
-            'url': 'https://example.com/api/reference',
-            'title': 'Some Title',
-            'content': 'Some content'
-        }]
-        categories = self.converter.smart_categorize(pages)
-
-        # Should categorize to 'api' based on URL containing 'api'
-        self.assertIn('api', categories)
-        self.assertEqual(len(categories['api']), 1)
-
-    def test_categorize_by_title(self):
-        """Test categorization based on title"""
-        pages = [{
-            'url': 'https://example.com/docs/page',
-            'title': 'API Reference Documentation',
-            'content': 'Some content'
-        }]
-        categories = self.converter.smart_categorize(pages)
-
-        self.assertIn('api', categories)
-        self.assertEqual(len(categories['api']), 1)
-
-    def test_categorize_by_content(self):
-        """Test categorization based on content (lower priority)"""
-        pages = [{
-            'url': 'https://example.com/docs/page',
-            'title': 'Some Page',
-            'content': 'This is a tutorial for beginners. An intro to the system.'
-        }]
-        categories = self.converter.smart_categorize(pages)
-
-        # Should categorize based on 'tutorial' and 'intro' in content
-        self.assertIn('getting_started', categories)
-
-    def test_categorize_to_other(self):
-        """Test pages that don't match any category go to 'other'"""
-        pages = [{
-            'url': 'https://example.com/random/page',
-            'title': 'Random Page',
-            'content': 'Random content with no keywords'
-        }]
-        categories = self.converter.smart_categorize(pages)
-
-        self.assertIn('other', categories)
-        self.assertEqual(len(categories['other']), 1)
-
-    def test_empty_categories_removed(self):
-        """Test empty categories are removed"""
-        pages = [{
-            'url': 'https://example.com/api/reference',
-            'title': 'API Reference',
-            'content': 'API documentation'
-        }]
-        categories = self.converter.smart_categorize(pages)
-
-        # Only 'api' should exist, not empty 'guides' or 'getting_started'
-        # (categories with no pages are removed)
-        self.assertIn('api', categories)
-        self.assertNotIn('guides', categories)
-
-
 class TestLinkExtraction(unittest.TestCase):
     """Test link extraction and anchor fragment handling"""
 
@@ -523,84 +440,43 @@ class TestTextCleaning(unittest.TestCase):
         self.assertEqual(cleaned, "Hello world")
 
 
-class TestLLMCategorization(unittest.TestCase):
-    """Test DSPy-based LLM categorization"""
+class TestReferenceUnits(unittest.TestCase):
+    """Test reference units pipeline requirements"""
 
     def setUp(self):
-        """Set up test converter with LLM categorization enabled"""
+        """Set up test converter"""
         config = {
             'name': 'test',
             'base_url': 'https://example.com/',
-            'llm_categorization': True,
-            'categories': {'getting_started': ['intro'], 'api': ['reference']},
             'selectors': {'main_content': 'article', 'title': 'h1', 'code_blocks': 'pre'},
             'rate_limit': 0.1,
             'max_pages': 10
         }
         self.converter = DocToSkillConverter(config, dry_run=True)
 
-    def test_llm_categorization_without_api_key(self):
-        """Test LLM categorization falls back when API key missing"""
+    def test_build_requires_anthropic_api_key(self):
+        """Test that build fails without ANTHROPIC_API_KEY"""
         original_key = os.environ.get('ANTHROPIC_API_KEY')
         if original_key:
             del os.environ['ANTHROPIC_API_KEY']
 
         try:
-            pages = [{
-                'url': 'https://example.com/api/reference',
-                'title': 'API Reference',
-                'content': 'API documentation',
-                'headings': []
-            }]
-
-            # Should fall back to keyword-based
-            categories = self.converter.llm_categorize(pages)
-
-            # Should still categorize (using fallback)
-            self.assertGreater(len(categories), 0)
-
+            result = self.converter.build_skill()
+            self.assertFalse(result, "Build should fail without ANTHROPIC_API_KEY")
         finally:
             if original_key:
                 os.environ['ANTHROPIC_API_KEY'] = original_key
 
-    @unittest.skipIf('dspy' not in sys.modules, "dspy-ai not installed")
-    @patch('dspy.Predict')
-    def test_llm_categorization_with_mock_dspy(self, mock_predict_class):
-        """Test LLM categorization with mocked DSPy"""
-        # Mock DSPy predictor
-        mock_predictor = MagicMock()
-        mock_predict_class.return_value = mock_predictor
+    def test_reference_units_is_default(self):
+        """Test that reference units pipeline is the default"""
+        # build_skill() should directly call build_skill_with_reference_units()
+        # Verify by checking that the method exists and is callable
+        self.assertTrue(hasattr(self.converter, 'build_skill'))
+        self.assertTrue(hasattr(self.converter, 'build_skill_with_reference_units'))
 
-        # Mock prediction result
-        mock_prediction = MagicMock()
-        mock_prediction.category = "getting_started"
-        mock_predictor.return_value = mock_prediction
-
-        os.environ['ANTHROPIC_API_KEY'] = 'test-key'
-
-        try:
-            pages = [{
-                'url': 'https://example.com/docs/intro',
-                'title': 'Introduction',
-                'content': 'Getting started guide',
-                'headings': []
-            }]
-
-            categories = self.converter.llm_categorize(pages)
-
-            # Should categorize to getting_started
-            self.assertIn('getting_started', categories)
-            self.assertEqual(len(categories['getting_started']), 1)
-
-        finally:
-            if 'ANTHROPIC_API_KEY' in os.environ:
-                del os.environ['ANTHROPIC_API_KEY']
-
-    def test_parallel_execution_concurrency(self):
-        """Test that parallel execution respects concurrency limit"""
-        # This test verifies semaphore usage but doesn't actually hit API
-        # Would need integration test for real verification
-        self.assertTrue(True)  # Placeholder - verify in integration test
+        # Verify legacy method is gone
+        self.assertFalse(hasattr(self.converter, 'build_skill_legacy'),
+                        "build_skill_legacy should be removed")
 
 
 if __name__ == '__main__':

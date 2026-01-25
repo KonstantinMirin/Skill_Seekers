@@ -6,7 +6,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 **Skill Seekers** is a Python tool that converts documentation websites, GitHub repositories, and PDFs into LLM skills. It supports 4 platforms: Claude AI, Google Gemini, OpenAI ChatGPT, and Generic Markdown.
 
-**Current Version:** v2.5.2
+**Current Version:** v3.0.0
 **Python Version:** 3.10+ required
 **Status:** Production-ready, published on PyPI
 
@@ -38,7 +38,8 @@ src/skill_seekers/cli/adaptors/
    - Output: `output/{name}_data/pages/*.json`
 
 2. **Build Phase** (`doc_scraper.py:build_skill()`)
-   - Load pages → Categorize → Extract patterns
+   - Reference unit extraction → Validation → Generalization → Synthesis
+   - Requires ANTHROPIC_API_KEY (mandatory)
    - Output: `output/{name}/SKILL.md` + `references/*.md`
 
 3. **Enhancement Phase** (optional, `enhance_skill_local.py`)
@@ -270,15 +271,6 @@ skill-seekers codebase --directory . --build-api-reference --build-dependency-gr
 - Changed from opt-in (`--build-*`) to opt-out (`--skip-*`) flags
 - All analysis features now ON by default for maximum value
 - Backward compatibility warnings for deprecated flags
-
-### Smart Categorization Algorithm
-
-Located in `doc_scraper.py:smart_categorize()`:
-- Scores pages against category keywords
-- 3 points for URL match, 2 for title, 1 for content
-- Threshold of 2+ for categorization
-- Auto-infers categories from URL segments if none provided
-- Falls back to "other" category
 
 ### Language Detection
 
@@ -560,10 +552,8 @@ pytest tests/test_file.py --cov=src/skill_seekers --cov-report=term-missing
 - `extract_content()` - Content extraction
 - `detect_language()` - Code language detection
 - `extract_patterns()` - Pattern extraction
-- `smart_categorize()` - Smart categorization
-- `infer_categories()` - Category inference
-- `generate_quick_reference()` - Quick reference generation
-- `create_enhanced_skill_md()` - SKILL.md generation
+- `build_skill()` - Main skill builder (uses reference units pipeline)
+- `build_skill_with_reference_units()` - Reference unit extraction and synthesis
 - `scrape_all()` - Main scraping loop
 - `main()` - Entry point
 

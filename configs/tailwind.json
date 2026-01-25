@@ -1,0 +1,33 @@
+{
+  "name": "tailwind",
+  "description": "Tailwind CSS utility-first framework for rapid UI development. Use for Tailwind utilities, responsive design, custom configurations, and modern CSS workflows.",
+  "base_url": "https://tailwindcss.com/docs",
+  "start_urls": [
+    "https://tailwindcss.com/docs/installation",
+    "https://tailwindcss.com/docs/utility-first",
+    "https://tailwindcss.com/docs/responsive-design",
+    "https://tailwindcss.com/docs/hover-focus-and-other-states"
+  ],
+  "selectors": {
+    "main_content": "div.prose",
+    "title": "h1",
+    "code_blocks": "pre code"
+  },
+  "url_patterns": {
+    "include": ["/docs"],
+    "exclude": ["/blog", "/resources", "/showcase", "/brand"]
+  },
+  "categories": {
+    "getting_started": ["installation", "editor-setup", "intellisense", "upgrade-guide"],
+    "core_concepts": ["utility-first", "responsive", "hover-focus", "dark-mode", "reusing-styles"],
+    "layout": ["container", "columns", "flex", "grid", "box-sizing", "display", "position"],
+    "typography": ["font-family", "font-size", "text-align", "text-color", "text-decoration", "line-height"],
+    "backgrounds": ["background-color", "background-image", "gradient", "background-size"],
+    "borders": ["border-radius", "border-width", "border-color", "border-style"],
+    "effects": ["box-shadow", "opacity", "mix-blend-mode", "filter", "backdrop-filter"],
+    "transitions": ["transition", "animation", "transform"],
+    "customization": ["configuration", "theme", "plugins", "presets", "functions-directives"]
+  },
+  "rate_limit": 0.5,
+  "max_pages": 250
+}

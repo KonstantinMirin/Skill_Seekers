@@ -90,13 +90,6 @@ all-llms = [
     "openai>=1.0.0",
 ]
 
-# RAG and deduplication support (Phase 2+3)
-rag = [
-    "sentence-transformers>=2.2.0",  # Embedding models (BGE-large, mpnet)
-    "chromadb>=0.4.0",                # Local vector database
-    "scikit-learn>=1.3.0",            # K-means clustering
-]
-
 # All optional dependencies combined (dev dependencies now in [dependency-groups])
 all = [
     "mcp>=1.25,<2",
@@ -107,9 +100,6 @@ all = [
     "sse-starlette>=3.0.2",
     "google-generativeai>=0.8.0",
     "openai>=1.0.0",
-    "sentence-transformers>=2.2.0",
-    "chromadb>=0.4.0",
-    "scikit-learn>=1.3.0",
 ]
 
 [project.urls]

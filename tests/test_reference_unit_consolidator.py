@@ -24,7 +24,7 @@ from skill_seekers.cli.reference_unit import (
 from skill_seekers.cli.reference_unit_consolidator import (
     consolidate_all_categories,
     consolidate_category_to_markdown,
-    generate_index_file,
+    generate_hierarchical_index,
 )
 
 
@@ -217,8 +217,9 @@ class TestGenerateIndexFile(unittest.TestCase):
         all_categories = {
             "typography": {"color": create_test_synthesized_unit(title="Color")}
         }
+        category_file_mapping = {"typography": ["typography"]}
 
-        generate_index_file(all_categories, self.output_dir)
+        generate_hierarchical_index(all_categories, category_file_mapping, self.output_dir)
 
         index_path = self.output_dir / "index.md"
         self.assertTrue(index_path.exists())
@@ -229,8 +230,12 @@ class TestGenerateIndexFile(unittest.TestCase):
             "typography": {"color": create_test_synthesized_unit(title="Color")},
             "layout": {"padding": create_test_synthesized_unit(title="Padding")},
         }
+        category_file_mapping = {
+            "typography": ["typography"],
+            "layout": ["layout"]
+        }
 
-        generate_index_file(all_categories, self.output_dir)
+        generate_hierarchical_index(all_categories, category_file_mapping, self.output_dir)
 
         content = (self.output_dir / "index.md").read_text()
         self.assertIn("### Typography", content)
@@ -241,8 +246,9 @@ class TestGenerateIndexFile(unittest.TestCase):
         all_categories = {
             "typography": {"color": create_test_synthesized_unit(title="Text Color")}
         }
+        category_file_mapping = {"typography": ["typography"]}
 
-        generate_index_file(all_categories, self.output_dir)
+        generate_hierarchical_index(all_categories, category_file_mapping, self.output_dir)
 
         content = (self.output_dir / "index.md").read_text()
         self.assertIn("[Text Color]", content)

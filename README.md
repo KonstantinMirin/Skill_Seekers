@@ -107,39 +107,6 @@ skill-seekers package output/react/ --target markdown
 # Use the markdown files directly in any LLM
 ```
 
-### 🗜️ Reference File Deduplication (**NEW**)
-- ✅ **Three-Phase System** - Reduce reference file size by 35-55% with zero information loss
-- ✅ **Phase 1: Exact Deduplication** - Remove duplicates, boilerplate, navigation (10-15% reduction)
-- ✅ **Phase 2: Semantic Clustering** - RAG-enhanced with BGE-large embeddings (20-25% additional)
-- ✅ **Phase 3: LLM Validation** - Optional Claude Haiku 4.5 review ($0.50-2 per skill)
-- ✅ **Automatic Backups** - Creates `.original` files before modification
-- ✅ **Dry Run Mode** - Preview changes without applying
-- ✅ **Zero Information Loss** - Verified by automated tests
-
-```bash
-# Phase 1 only (safest, no extra dependencies)
-skill-seekers scrape --config configs/tailwind.json --skip-scrape --deduplicate 1
-
-# All phases (requires RAG dependencies)
-pip install skill-seekers[rag]
-skill-seekers scrape --config configs/tailwind.json --skip-scrape --deduplicate all
-
-# Dry run to preview
-skill-seekers scrape --config configs/tailwind.json --skip-scrape --deduplicate 1 --dry-run-dedup
-```
-
-**Installation:**
-```bash
-# Install with Gemini support
-pip install skill-seekers[gemini]
-
-# Install with OpenAI support
-pip install skill-seekers[openai]
-
-# Install with all LLM platforms
-pip install skill-seekers[all-llms]
-```
-
 ### 🌊 Three-Stream GitHub Architecture (**NEW - v2.6.0**)
 - ✅ **Triple-Stream Analysis** - Split GitHub repos into Code, Docs, and Insights streams
 - ✅ **Unified Codebase Analyzer** - Works with GitHub URLs AND local paths

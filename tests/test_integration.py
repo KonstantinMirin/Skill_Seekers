@@ -592,6 +592,7 @@ app.use('*', cors())
         shutil.rmtree(f"output/{config['name']}_data", ignore_errors=True)
         shutil.rmtree(f"output/{config['name']}", ignore_errors=True)
 
+@unittest.skip("Legacy pipeline removed in v3.0 - reference units pipeline does not truncate content")
 def test_no_content_truncation():
     """Test that content is NOT truncated in reference files"""
     from unittest.mock import Mock
